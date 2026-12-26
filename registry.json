@@ -3,6 +3,7 @@
     "name": "geniesim",
     "version": "4.0",
     "description": "Genie Sim / RoboColiseum, native Isaac rule-tree tasks",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "geniesim",
     "tasks": [
       {
@@ -535,6 +536,7 @@
     "name": "instructmove",
     "version": "1.0",
     "description": "InstructMove language-grounded manipulation on PiperX and Franka Panda",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "instructmove",
     "tasks": [
       {
@@ -579,6 +581,7 @@
     "name": "libero",
     "version": "1.0",
     "description": "Official LIBERO interactive tasks (130)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero",
     "tasks": [
       {
@@ -1107,6 +1110,7 @@
     "name": "libero-10",
     "version": "1.0",
     "description": "Official LIBERO interactive tasks (10)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero/suites/10",
     "tasks": [
       {
@@ -1155,6 +1159,7 @@
     "name": "libero-90",
     "version": "1.0",
     "description": "Official LIBERO interactive tasks (90)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero/suites/90",
     "tasks": [
       {
@@ -1523,6 +1528,7 @@
     "name": "libero-goal",
     "version": "1.0",
     "description": "Official LIBERO interactive tasks (10)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero/suites/goal",
     "tasks": [
       {
@@ -1571,6 +1577,7 @@
     "name": "libero-object",
     "version": "1.0",
     "description": "Official LIBERO interactive tasks (10)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero/suites/object",
     "tasks": [
       {
@@ -1619,6 +1626,7 @@
     "name": "libero-spatial",
     "version": "1.0",
     "description": "Official LIBERO interactive tasks (10)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero/suites/spatial",
     "tasks": [
       {
@@ -1667,6 +1675,7 @@
     "name": "libero-plus",
     "version": "1.0",
     "description": "LIBERO-Plus robustness evaluation (4 suites, 7 axes, 10,030 variants)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero-plus",
     "tasks": [
       {
@@ -1787,6 +1796,7 @@
     "name": "libero-pro",
     "version": "1.0",
     "description": "LIBERO-Pro perturbations, combinations and position sweep",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "libero-pro",
     "tasks": [
       {
@@ -6031,6 +6041,7 @@
     "name": "maniskill3",
     "version": "1.0",
     "description": "Official ManiSkill3 interactive manipulation tasks (44)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "maniskill3",
     "tasks": [
       {
@@ -6215,6 +6226,7 @@
     "name": "mind2act",
     "version": "1.0",
     "description": "Mind2Act Mini World task and difficulty combinations (24)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "mind2act",
     "tasks": [
       {
@@ -6319,6 +6331,7 @@
     "name": "robocasa",
     "version": "1.0",
     "description": "RoboCasa 1.0 kitchen environments (70 atomic including five aliases, 300 composite)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "robocasa",
     "tasks": [
       {
@@ -7807,6 +7820,7 @@
     "name": "robodojo",
     "version": "1.0",
     "description": "Official RoboDojo Isaac Sim manipulation tasks (54)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "robodojo",
     "tasks": [
       {
@@ -8031,6 +8045,7 @@
     "name": "robolab120",
     "version": "0.3.3",
     "description": "RoboLab-120 tabletop manipulation with DROID and native predicate grading",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "robolab120",
     "tasks": [
       {
@@ -8519,6 +8534,7 @@
     "name": "robotwin",
     "version": "2.0",
     "description": "RoboTwin 2.0 interactive bimanual manipulation (50 tasks)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "robotwin",
     "tasks": [
       {
@@ -8727,6 +8743,7 @@
     "name": "robowild",
     "version": "1.0",
     "description": "Official RoboWild tasks across 38 scenes and four robot embodiments (341)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "robowild",
     "tasks": [
       {
@@ -10099,6 +10116,7 @@
     "name": "ruabench",
     "version": "0.2.0",
     "description": "Official RUABench dynamic manipulation tasks (65 tasks, 73 configurations)",
+    "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "ruabench",
     "tasks": [
       {

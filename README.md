@@ -1,110 +1,117 @@
 # Chamber Hub
 
-Decoupled benchmark registry for [Chamber Framework 0.1.0](https://github.com/tsinghua-fib-lab/chamber), compatible with
-Harbor-style `registry.json` (`chamber datasets list --registry ./chamber-hub`).
-Clone with symlinks enabled. All suites wrap official interactive environments and
-verifiers directly—zero offline HDF5 demonstration datasets required.
+Chamber Hub supplies tasks, simulator adapters and setup guides for
+[Chamber](https://github.com/tsinghua-fib-lab/chamber). Each benchmark runs an
+interactive simulator and uses its own success checks.
 
-| Dataset | Version | Simulator | Adapter | Tasks | Guide |
-| --- | --- | --- | --- | ---: | --- |
-| `libero` (`spatial`/`object`/`goal`/`10`/`90`) | `1.0` | MuJoCo | `libero/adapter.py` (78 LoC) | 130 | [libero/README.md](libero/README.md) |
-| `libero-plus` | `1.0` | MuJoCo | `libero-plus/adapter.py` | 28 (10,030 variants) | [Guide](libero-plus/README.md) |
-| `libero-pro` | `1.0` | MuJoCo | `libero-pro/adapter.py` | 1,059 (52,950 episodes) | [Guide](libero-pro/README.md) |
-| `maniskill3` | `1.0` | SAPIEN | built-in `gymnasium` (0 LoC) | 44 | [maniskill3/README.md](maniskill3/README.md) |
-| `robocasa` | `1.0` | MuJoCo | `robocasa/adapter.py` (79 LoC) | 370 (365 unique) | [robocasa/README.md](robocasa/README.md) |
-| `robotwin` | `2.0` | SAPIEN | `robotwin/adapter.py` (132 LoC) | 50 | [robotwin/README.md](robotwin/README.md) |
-| `robodojo` | `1.0` | Isaac Sim 5.1 | `robodojo/adapter.py` (126 LoC) | 54 | [robodojo/README.md](robodojo/README.md) |
-| `mind2act` | `1.0` | Isaac Sim 5.1 | `mind2act/adapter.py` (166 LoC) | 24 (720 layouts) | [mind2act/README.md](mind2act/README.md) |
-| `ruabench` | `0.2.0` | Isaac Sim 5.1 + Isaac Lab 2.3 | `ruabench/adapter.py` (113 LoC) | 73 (65 tasks) | [ruabench/README.md](ruabench/README.md) |
-| `robowild` | `1.0` | Isaac Sim 6.0.1 + Newton | `robowild/adapter.py` (110 LoC) | 341 | [robowild/README.md](robowild/README.md) |
-| `geniesim` | `4.0` | Isaac Sim | `geniesim/adapter.py` | 131 | [Guide](geniesim/README.md) |
-| `robolab120` | `0.3.3` | Isaac Sim 5.1 | `robolab120/adapter.py` | 120 | [Guide](robolab120/README.md) |
-| `instructmove` | `1.0` | Isaac Sim 5.1 | `instructmove/adapter.py` | 9 (900 episodes) | [Guide](instructmove/README.md) |
+## Zero-clone usage vs. local clone
 
-The registry contains **18 datasets and 2,433 distinct task paths** across 13 benchmarks.
-The five individual LIBERO suite entries share task paths with the full dataset.
+**Online (recommended).** With Git and Python 3.12+, install the CLI and browse the
+catalog. Neither repository needs a manual clone.
 
-## Quickstart
-
-```sh
-chamber datasets list --registry ./chamber-hub
-export CHAMBER_REGISTRY="$PWD/chamber-hub"
-# Pick any benchmark & pass its isolated simulator Python via --world-python:
-chamber run -d robocasa@1.0 -t '*closeoven*' --mode eval --env local --gpu-ids 0 --world-python "$WORLD_PYTHON" -a random -k 2
-chamber run -d robotwin@2.0 -t '*lift-pot*' --mode rl -c run.json --world-python "$WORLD_PYTHON" -a random -k 4
-chamber run -d robodojo@1.0 -t '*stack-blocks*' --mode eval --env local --gpu-ids 0 --world-python "$WORLD_PYTHON" -a random -k 1
-chamber run -d mind2act@1.0 -t '*cp02-easy*' --mode eval --env local --gpu-ids 0 --world-python "$WORLD_PYTHON" -a random -k 1
-chamber run -d ruabench@0.2.0 -t '*pick-parcel*' --mode eval --env local --gpu-ids 0 --world-python "$WORLD_PYTHON" -a random -k 1
-chamber run -d robowild@1.0 -t '*dexmate-01-01*' --mode eval --env local --gpu-ids 0 --world-python "$WORLD_PYTHON" -a random -k 1
+```bash
+uv tool install git+https://github.com/tsinghua-fib-lab/chamber.git
+chamber datasets list
+chamber datasets show libero-spatial@1.0
 ```
 
-See each benchmark's `README.md` above for pinned runtime dependencies, asset paths,
-and reference `Dockerfile`.
+`list` downloads only the catalog. `show`, `pull` and `run` fetch the selected
+benchmark and shared files into `~/.cache/chamber/` on first use. To run one
+task, follow the [LIBERO setup](libero/README.md) to set `WORLD_PYTHON`, then run
 
-## ManiSkill3 quickstart
+```bash
+chamber run -d libero-spatial@1.0 -t libero-spatial-0 --mode eval --env local \
+  --world-python "$WORLD_PYTHON" -a random -k 2
+```
 
-Install the Chamber host wheel with Gymnasium Dict action support. Set WORLD_PYTHON
-to a Python 3.12 interpreter with the [worker dependencies](maniskill3/Dockerfile).
-Use an NVIDIA GPU with Vulkan support. From the parent of this checkout, run
+**Offline or contributing.** Clone once while connected. For an air-gapped host,
+transfer the complete tree with symlinks preserved and run the export on that host.
 
-```sh
+```bash
+git clone https://github.com/tsinghua-fib-lab/chamber-hub.git
 export CHAMBER_REGISTRY="$PWD/chamber-hub"
-export CHAMBER_GPU_IDS=4 CUDA_VISIBLE_DEVICES=4
-chamber lint ./chamber-hub/maniskill3/tasks/*
+```
+
+Existing dataset directories are read in place with no Hub network access.
+Stage simulator packages, images and assets separately. Use `unset CHAMBER_REGISTRY`
+to restore the public catalog or `export CHAMBER_REGISTRY=""` to disable Hub lookup.
+
+## Choose a benchmark
+
+The [registry](registry.json) contains **13 benchmarks, 18 dataset names and
+2,433 distinct task paths**. Counts below refer to task directories. Episodes
+can vary by seed, layout or perturbation.
+
+| Setup guide | Dataset argument | Simulator | Tasks |
+| --- | --- | --- | ---: |
+| [LIBERO](libero/README.md) | `-d libero@1.0` | MuJoCo | 130 |
+| [LIBERO-Plus](libero-plus/README.md) | `-d libero-plus@1.0` | MuJoCo | 28 |
+| [LIBERO-PRO](libero-pro/README.md) | `-d libero-pro@1.0` | MuJoCo | 1,059 |
+| [ManiSkill3](maniskill3/README.md) | `-d maniskill3@1.0` | SAPIEN | 44 |
+| [RoboCasa](robocasa/README.md) | `-d robocasa@1.0` | MuJoCo | 370 |
+| [RoboTwin](robotwin/README.md) | `-d robotwin@2.0` | SAPIEN | 50 |
+| [RoboDojo](robodojo/README.md) | `-d robodojo@1.0` | Isaac Sim 5.1 | 54 |
+| [Mind2Act](mind2act/README.md) | `-d mind2act@1.0` | Isaac Sim 5.1 | 24 |
+| [RUA-Bench](ruabench/README.md) | `-d ruabench@0.2.0` | Isaac Sim 5.1 + Isaac Lab 2.3 | 73 |
+| [RoboWild](robowild/README.md) | `-d robowild@1.0` | Isaac Sim 6.0.1 + Newton | 341 |
+| [Genie Sim 4](geniesim/README.md) | `-d geniesim@4.0` | Isaac Sim 6.2 | 131 |
+| [RoboLab120](robolab120/README.md) | `-d robolab120@0.3.3` | Isaac Sim 5.1 | 120 |
+| [InstructMove](instructmove/README.md) | `-d instructmove@1.0` | Isaac Sim 5.1 | 9 |
+
+Five LIBERO subsets reuse the same tasks and adapter. Select one with
+`-d libero-spatial@1.0`, `-d libero-object@1.0`, `-d libero-goal@1.0`,
+`-d libero-10@1.0` (10 tasks each) or `-d libero-90@1.0` (90 tasks).
+
+## Run a simulator
+
+`-t` filters tasks by name or glob. `-k` sets episodes per selected task. Start
+with `-a random` to check setup, then [connect your model](https://github.com/tsinghua-fib-lab/chamber#how-to-evaluate-your-own-model).
+Append `--print-config` to inspect the plan without launching workers.
+
+**Local Python.** Follow the [RoboTwin guide](robotwin/README.md) to prepare
+`ROBOTWIN_ROOT` and the simulator interpreter. For four rollouts on one warm worker
+
+```bash
+chamber run -d robotwin@2.0 -t robotwin-lift-pot --mode rl --sandbox local \
+  --world-python "$CHAMBER_WORLD_PYTHON" --workers 1 -a random -k 4
+```
+
+**Daemonless OCI.** On a Linux NVIDIA host, locate the cached directory with
+`chamber datasets pull geniesim@4.0`. Follow the [Genie Sim setup](geniesim/README.md#setup)
+from that directory to prepare the source and assets. The [manifest](geniesim/dataset.toml)
+pins the worker image. Keep the exported variables in your shell.
+
+```bash
+chamber run -d geniesim@4.0 -t g2op_if_pick_block_color --mode eval \
+  --sandbox oci --gpu-ids 0 -a random -k 1
+```
+
+### ManiSkill3 quickstart
+
+Use the [worker dependencies](maniskill3/Dockerfile) and [assets](maniskill3/README.md)
+with an NVIDIA GPU and Vulkan. Set `WORLD_PYTHON` to the ManiSkill interpreter.
+
+```bash
 chamber run -d maniskill3@1.0 -t maniskill3-pickcube --mode eval --env local \
   --world-python "$WORLD_PYTHON" -a random -k 2
-printf '%s\n' '{"workers":2,"sim_gpus":"4"}' > maniskill3-rl.json
-chamber run -d maniskill3@1.0 -t maniskill3-pickcube --mode rl -c maniskill3-rl.json \
-  --world-python "$WORLD_PYTHON" -a random -k 4
 ```
 
-Replace 4 with your idle GPU index. For the two-arm handoff select
-`maniskill3-tworobotpickcube`. The built-in Gymnasium adapter loads
-`mani_skill.envs:<id>` via Gymnasium's module registration syntax. Each worker
-uses CPU physics, GPU RGB rendering and the official
-controller and episode limit. Two-arm actions concatenate the two 8-value
-vectors in Gymnasium space order. Grades use the environment's success flag.
+## Contributing and filing adapter issues
 
-The [task list](maniskill3/generate_tasks.py) covers 44 environments, including
-four real-texture scenes. See [asset setup and scoring limits](maniskill3/README.md)
-before running the full suite. PickClutterYCB always reports failure in 3.0.1.
-Regenerate with `python3 chamber-hub/maniskill3/generate_tasks.py`.
-Build the optional worker with
-`docker build -t chamber-maniskill3:1.0 chamber-hub/maniskill3`.
+Work in a local clone. Keep tasks under their benchmark, preserve suite links,
+and document simulator versions, asset preparation and grading. After running
+a task generator, rebuild and check the catalog from the Hub root.
 
-## LIBERO local run
-
-Install the Chamber wheel in the host environment. Point WORLD_PYTHON at a separate
-Python 3.12 environment containing the [official LIBERO checkout](https://github.com/Lifelong-Robot-Learning/LIBERO/tree/8f1084e3132a39270c3a13ebe37270a43ece2a01)
-on its import path, including the assets, BDDL files and initial states. See the
-[Dockerfile](libero/Dockerfile) for simulator dependencies. Use an idle EGL GPU.
-
-```sh
-chamber datasets list --registry ./chamber-hub
-export CHAMBER_REGISTRY="$PWD/chamber-hub"
-export CHAMBER_GPU_IDS=4 CUDA_VISIBLE_DEVICES=4 MUJOCO_EGL_DEVICE_ID=4
-chamber lint ./chamber-hub/libero/tasks/*/*
-chamber run -d libero-spatial@1.0 -t '*0*' --mode eval --env local \
-  --world-python "$WORLD_PYTHON" -a random -k 2
-printf '%s\n' '{"workers":2,"sim_gpus":"4"}' > libero-rl.json
-chamber run -d libero-spatial@1.0 -t '*0*' --mode rl -c libero-rl.json \
-  --world-python "$WORLD_PYTHON" -a random -k 4
+```bash
+chamber datasets registry
+chamber datasets registry --check
 ```
 
-Replace 4 with your GPU index throughout. Local execution runs trusted code directly.
-Omit the task filter to select all ten spatial tasks. Chamber's default budget is 300
-actions. Random rollouts check execution and grading, not policy quality.
+The builder reads [registry.toml](registry.toml) for the published Git URL and
+resolves task links to canonical paths. New pulls use the default branch.
+Refresh a cached copy with `chamber datasets pull libero-spatial@1.0 --force`.
 
-## LIBERO simulator and regeneration
-
-Build the optional NVIDIA EGL worker image with
-`docker build -t chamber-libero:1.0 ./chamber-hub/libero`. Chamber mounts the
-adapter and task files into the worker. Run
-`"$WORLD_PYTHON" ./chamber-hub/libero/generate_tasks.py` to regenerate the
-registry, suite views and instructions from upstream task order 0.
-
-Task IDs are zero-based. The seed selects an official state modulo the number
-available, followed by ten settling steps. Observations include upright RGB
-agent and wrist views, end-effector position, quaternion and gripper joint
-positions. The seven actions control translation, rotation and gripper.
-Only the simulator's `check_success()` determines the binary grade.
+Report task, adapter, grading or asset problems in [Hub issues](https://github.com/tsinghua-fib-lab/chamber-hub/issues).
+Include the dataset version, task, seed, simulator version and a minimal command
+with credentials removed. Send CLI, scheduling and sandbox problems to
+[Chamber issues](https://github.com/tsinghua-fib-lab/chamber/issues).

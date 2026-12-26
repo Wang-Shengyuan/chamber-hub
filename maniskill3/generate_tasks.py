@@ -1,4 +1,4 @@
-"""Pinned interactive tasks and episode horizons from ManiSkill 3.0.1."""
+"""Regenerate ManiSkill 3.0.1 tasks. Then run `chamber datasets registry` at Hub root."""
 
 import json
 from pathlib import Path
@@ -100,7 +100,6 @@ for family, limits, instruction in [
 
 
 def main():
-    entries = []
     for env, (limit, instruction) in sorted(TASKS.items()):
         name = f"maniskill3-{env.lower()}"
         obs_mode = "rgb+segmentation" if env.endswith("Scene") else "state"
@@ -126,26 +125,6 @@ env_id = "mani_skill.envs:{env}-v1"
 env_kwargs = {{ obs_mode = "{obs_mode}", render_mode = "rgb_array", sim_backend = "cpu" }}
 max_steps = {limit}
 """)
-        entries.append(
-            {"name": name, "path": folder.relative_to(ROOT.parent).as_posix()}
-        )
-    (
-        ROOT / "dataset.toml"
-    ).write_text(f"""# Asset setup and PickClutterYCB grading caveat: see README.md.
-# MS_ASSET_DIR=/dev/shm/chamber/maniskill_assets python -m mani_skill.utils.download_asset ycb -y
-[dataset]
-name = "maniskill3"
-version = "1.0"
-description = "Official ManiSkill3 interactive manipulation tasks ({len(entries)})"
-kind = "world"
-tasks = ["tasks/*"]
-""")
-    registry = ROOT.parent / "registry.json"
-    datasets = [e for e in json.loads(registry.read_text()) if e["path"] != ROOT.name]
-    datasets.append(
-        {"name": ROOT.name, "version": "1.0", "path": ROOT.name, "tasks": entries}
-    )
-    registry.write_text(json.dumps(datasets, indent=2) + "\n")
 
 
 if __name__ == "__main__":
