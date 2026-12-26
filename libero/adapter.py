@@ -5,6 +5,7 @@ import os
 import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -50,8 +51,49 @@ def _skip_cameras(env):
             observable._enabled = True
 
 
+def _init_range(bounds, parent: tuple[int, int]) -> tuple[int, int]:
+    if bounds is None:
+        return parent
+    if (
+        not isinstance(bounds, (list, tuple))
+        or len(bounds) != 2
+        or any(type(i) is not int for i in bounds)
+        or not parent[0] <= bounds[0] <= bounds[1] <= parent[1]
+    ):
+        raise ValueError(
+            f"allowed_init_range must be inclusive [lo, hi] within {parent}"
+        )
+    return tuple(bounds)
+
+
 class LiberoWorld:
-    def __init__(self, suite, task_id, camera_height, camera_width):
+    camera_depths = True
+    principal_point = "edge"
+    stop_on_success = True
+
+    def __init__(
+        self,
+        suite: str,
+        task_id: int,
+        camera_height: int = 256,
+        camera_width: int = 256,
+        *,
+        allowed_init_range: list[int] | tuple[int, int] | None = None,
+        camera_depths: bool = True,
+        principal_point: Literal["edge", "pixel_center"] = "edge",
+        stop_on_success: bool = True,
+        terminal_hold_steps: int = 0,
+    ):
+        if type(camera_depths) is not bool or type(stop_on_success) is not bool:
+            raise ValueError("camera_depths and stop_on_success must be booleans")
+        if principal_point not in ("edge", "pixel_center"):
+            raise ValueError("principal_point must be edge or pixel_center")
+        if type(terminal_hold_steps) is not int or terminal_hold_steps < 0:
+            raise ValueError("terminal_hold_steps must be a non-negative integer")
+        self.camera_depths = camera_depths
+        self.principal_point = principal_point
+        self.stop_on_success = stop_on_success
+        self.terminal_hold_steps = terminal_hold_steps
         os.environ.setdefault("MUJOCO_GL", "egl")
         benchmark = benchmarks()[suite]()
         from libero.libero.envs import OffScreenRenderEnv
@@ -64,17 +106,24 @@ class LiberoWorld:
             "language": task.language,
         }
         self.states = benchmark.get_task_init_states(task_id)
+        self.allowed_init_range = _init_range(
+            allowed_init_range, (0, len(self.states) - 1)
+        )
         self.resolution = [camera_width, camera_height]
         self.env = OffScreenRenderEnv(
             bddl_file_name=benchmark.get_task_bddl_file_path(task_id),
             camera_heights=camera_height,
             camera_widths=camera_width,
-            camera_depths=True,
+            camera_depths=camera_depths,
         )
         self._steps = 0
 
     def reset(self, seed=0, options=None):
-        index = seed % len(self.states)
+        options = options or {}
+        lo, hi = _init_range(options.get("allowed_init_range"), self.allowed_init_range)
+        index = options.get("init_state_idx", seed % len(self.states))
+        if type(index) is not int or not lo <= index <= hi:
+            raise ValueError(f"init_state_idx must be an integer in [{lo}, {hi}]")
         self.env.reset()
         self.env.set_init_state(self.states[index])
         self.sim_env = getattr(self.env, "env", self.env)
@@ -85,6 +134,8 @@ class LiberoWorld:
         self.raw, *_ = self.env.step(settle)
         self._dirty = False
         self._steps = 0
+        self._verdict = None
+        self._ended = False
         return dict(
             self._observe(), info=dict(self.meta, seed=seed, init_state_idx=index)
         )
@@ -104,9 +155,11 @@ class LiberoWorld:
     def _camera_snapshot(self):
         images = self.render()
         sim = self.sim_env.sim
-        extent = sim.model.stat.extent
-        near = sim.model.vis.map.znear * extent
-        far = sim.model.vis.map.zfar * extent
+        if self.camera_depths:
+            extent = sim.model.stat.extent
+            near = sim.model.vis.map.znear * extent
+            far = sim.model.vis.map.zfar * extent
+        offset = 0.5 if self.principal_point == "pixel_center" else 0.0
         depths, metadata = {}, {}
         for name, camera in CAMERAS.items():
             h, w = images[name].shape[:2]
@@ -115,12 +168,17 @@ class LiberoWorld:
             pose = np.eye(4)
             pose[:3, :3] = sim.data.cam_xmat[i].reshape(3, 3) @ np.diag([1, -1, -1])
             pose[:3, 3] = sim.data.cam_xpos[i]
-            z = self.raw[camera + "_depth"][::-1, :, 0].astype(np.float64)
-            depths[name] = (near / (1 - z * (1 - near / far))).astype(np.float32)
+            if self.camera_depths:
+                z = self.raw[camera + "_depth"][::-1, :, 0].astype(np.float64)
+                depths[name] = (near / (1 - z * (1 - near / far))).astype(np.float32)
             metadata[name] = {
                 "width": w,
                 "height": h,
-                "intrinsics": [[f, 0, w / 2], [0, f, h / 2], [0, 0, 1]],
+                "intrinsics": [
+                    [f, 0, w / 2 - offset],
+                    [0, f, h / 2 - offset],
+                    [0, 0, 1],
+                ],
                 "extrinsics": pose.tolist(),
                 "convention": "cam_to_world",
                 "axes": "opencv",
@@ -154,18 +212,42 @@ class LiberoWorld:
             self.raw, reward, done, info = self.env.step(action.clip(-1, 1))
         self._dirty = not render and hasattr(self.sim_env, "_get_observations")
         self._steps += 1
+        self._verdict = None
         success = bool(self.env.check_success())
+        # LIBERO's BDDL domain replaces done with check_success(). Preserve
+        # explicit terminal signals and leave the action budget to Chamber.
+        truncated = bool(info.get("TimeLimit.truncated") or info.get("truncated"))
+        terminated = bool(
+            info.get("terminated") or (done and not success and not truncated)
+        )
+        self._ended = terminated or truncated
         return (
             self._observe(render),
             float(reward),
-            bool(done or success),
-            False,
+            terminated or (self.stop_on_success and success),
+            truncated,
             dict(info, success=success),
         )
 
+    def hold_action(self) -> list[float]:
+        """Zero pose delta with the gripper open. Override for other controllers."""
+        return [0, 0, 0, 0, 0, 0, -1]
+
     def grade(self):
-        success = bool(self.env.check_success())
-        return {"success": success, "reward": float(success), "steps": self._steps}
+        if self._verdict is None:
+            for tick in range(self.terminal_hold_steps):
+                if self._ended:
+                    break
+                self.step(
+                    self.hold_action(), render=tick + 1 == self.terminal_hold_steps
+                )
+            success = bool(self.env.check_success())
+            self._verdict = {
+                "success": success,
+                "reward": float(success),
+                "steps": self._steps,
+            }
+        return self._verdict.copy()
 
     def action_space_info(self):
         fields = [
@@ -207,7 +289,7 @@ class LiberoWorld:
             "observation_spec": {
                 "cameras": list(CAMERAS),
                 "control_hz": 20,
-                "has_depth": True,
+                "has_depth": self.camera_depths,
                 "resolution": {
                     k: getattr(self, "resolution", [256, 256]) for k in CAMERAS
                 },
@@ -220,6 +302,10 @@ class LiberoWorld:
 
 
 def make_world(
-    suite: str, task_id: int, camera_height: int = 256, camera_width: int = 256
-):
-    return LiberoWorld(suite, task_id, camera_height, camera_width)
+    suite: str,
+    task_id: int,
+    camera_height: int = 256,
+    camera_width: int = 256,
+    **kwargs,
+) -> LiberoWorld:
+    return LiberoWorld(suite, task_id, camera_height, camera_width, **kwargs)

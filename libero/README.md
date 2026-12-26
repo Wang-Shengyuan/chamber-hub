@@ -39,6 +39,59 @@ end-effector pose and gripper joints. Each action contains seven values in
 `[-1, 1]` for translation, rotation and gripper (-1 opens, +1 closes).
 The binary grade comes from the simulator's `check_success()`.
 
+## Interactive resets and commands
+
+With a running scalar Chamber pool, choose an initial state independently of
+the episode seed. Camera frames arrive as arrays without Base64 encoding.
+
+```python
+from chamber.rollout import RolloutRequest
+
+request = RolloutRequest(task_dir, seed=42, reset_options={"init_state_idx": 7})
+async with pool.lease_session(request) as env:
+    result = await env.step(policy(env.initial_observation))
+    verdict = await env.verify()
+```
+
+Set `allowed_init_range = [lo, hi]` in `adapter_kwargs` to restrict the state
+bank. Both endpoints are inclusive. Reset options may narrow this range.
+Out-of-range indices fail before simulation, including seed-derived indices.
+
+The adapter defaults to RGB and depth, with principal point `(w/2, h/2)`.
+Set `camera_depths = false` for RGB only or `principal_point = "pixel_center"`
+for `((w-1)/2, (h-1)/2)`. Images are flipped vertically from OpenGL. Left and
+right and the original instruction stay unchanged.
+
+By default, success ends the episode and grading adds no ticks. Set
+`stop_on_success = false` to continue past transient success, leaving the
+worker's early-stop flag off. With `terminal_hold_steps = N`, grading applies
+up to N extra ticks once, then caches the final verdict. These ticks count
+toward the grade's `steps`. Override `hold_action()` to change the default
+zero pose delta and open gripper.
+
+For structured actions, add a subclass in your own adapter file and point
+the task's `adapter` at `MyLiberoWorld`. Each yielded vector costs one tick.
+
+```python
+class MyLiberoWorld(LiberoWorld):
+    def action_space_info(self):
+        return {"observation_spec": super().action_space_info()["observation_spec"]}
+
+    def commands(self, action):
+        yield from action["deltas"]
+```
+
+Check a stock task from the Hub root using independent cold and warm workers.
+
+```bash
+printf '%s\n' '[[0,0,0,0,0,0,-1],[0,0,0,0,0,0,-1]]' > actions.json
+chamber verify-warm-reset libero/tasks/spatial/libero-spatial-0 \
+  --sandbox local --world-python "$WORLD_PYTHON" --actions actions.json \
+  --reset-options '{"init_state_idx":7}' --other-init-state-idx 9
+```
+
+## Regenerating tasks
+
 To regenerate tasks in a Hub clone, run `"$WORLD_PYTHON" libero/generate_tasks.py`
 and then `chamber datasets registry` from its root. The five suite views link
 to canonical directories under `tasks/` and share [adapter.py](adapter.py).
