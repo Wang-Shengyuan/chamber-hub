@@ -189,3 +189,12 @@ def test_hold_checks_final_state_once_and_resets_cache(make):
     world.env.success = True
     assert worker.verify()["success"]
     assert len(world.env.actions) == 13
+
+
+def test_hold_requires_every_hold_tick_to_succeed(make):
+    world = make(stop_on_success=False, terminal_hold_steps=3)
+    world.reset()
+    ticks = iter([True, False, True])
+    world.env.check_success = lambda: next(ticks)
+    verdict = world.grade()
+    assert not verdict["success"] and verdict["steps"] == 3

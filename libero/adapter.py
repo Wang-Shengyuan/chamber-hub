@@ -235,13 +235,20 @@ class LiberoWorld:
 
     def grade(self):
         if self._verdict is None:
-            for tick in range(self.terminal_hold_steps):
-                if self._ended:
-                    break
-                self.step(
-                    self.hold_action(), render=tick + 1 == self.terminal_hold_steps
-                )
-            success = bool(self.env.check_success())
+            if self.terminal_hold_steps > 0 and not self._ended:
+                held = True
+                for tick in range(self.terminal_hold_steps):
+                    if self._ended:
+                        held = False
+                        break
+                    _, _, _, _, step_info = self.step(
+                        self.hold_action(), render=tick + 1 == self.terminal_hold_steps
+                    )
+                    if not step_info["success"]:
+                        held = False
+                success = held
+            else:
+                success = bool(self.env.check_success())
             self._verdict = {
                 "success": success,
                 "reward": float(success),
