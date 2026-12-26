@@ -1,8 +1,16 @@
 # Chamber Hub
 
-Chamber Hub supplies tasks, simulator adapters and setup guides for
-[Chamber](https://github.com/tsinghua-fib-lab/chamber). Each benchmark runs an
-interactive simulator and uses its own success checks.
+Official decoupled benchmark registry for
+[Chamber](https://github.com/tsinghua-fib-lab/chamber): **13 embodied
+benchmarks, 18 dataset suites, and 2,433 interactive tasks** with official
+simulator adapters, setup guides, and native verifiers.
+
+> **Active Development — Issues & New Benchmarks Welcome!**
+> Chamber Hub is actively growing. If you hit any simulator setup friction,
+> adapter discrepancy, missing asset, or want to request/contribute a new
+> embodied benchmark, please [open a Hub issue](https://github.com/tsinghua-fib-lab/chamber-hub/issues)
+> (or a [Chamber issue](https://github.com/tsinghua-fib-lab/chamber/issues) for
+> CLI, GPU scheduling, or sandbox problems).
 
 ## Zero-clone usage vs. local clone
 
@@ -64,8 +72,12 @@ Five LIBERO subsets reuse the same tasks and adapter. Select one with
 
 ## Run a simulator
 
-`-t` filters tasks by name or glob. `-k` sets episodes per selected task. Start
-with `-a random` to check setup, then [connect your model](https://github.com/tsinghua-fib-lab/chamber#how-to-evaluate-your-own-model).
+`-t` filters tasks by name or glob. `-k` sets episodes per selected task (or use
+`--all-episodes` to run every finite seed). Start with `-a random` to check
+setup, then [connect your model](https://github.com/tsinghua-fib-lab/chamber#how-to-evaluate-your-own-model).
+For guidance on **colocated (same-GPU) vs. disaggregated (separate sim/model
+GPUs) deployment and `--calibrate-vram` sizing**, see
+[Deployment Topologies & Resource Management](https://github.com/tsinghua-fib-lab/chamber#deployment-topologies--resource-management).
 Append `--print-config` to inspect the plan without launching workers.
 
 **Local Python.** Follow the [RoboTwin guide](robotwin/README.md) to prepare
