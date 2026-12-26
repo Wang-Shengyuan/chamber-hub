@@ -1,0 +1,39 @@
+name: Hub CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: hub-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-hub:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout chamber-hub
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Chamber CLI & pytest
+        run: |
+          uv venv
+          uv pip install pytest "git+https://github.com/tsinghua-fib-lab/chamber.git"
+
+      - name: Check registry.json has no drift
+        env:
+          CHAMBER_NO_UPDATE_CHECK: "1"
+        run: .venv/bin/chamber datasets registry . --check
+
+      - name: Run Chamber Hub tests
+        env:
+          CHAMBER_NO_UPDATE_CHECK: "1"
+          CHAMBER_REGISTRY: ""
+        run: .venv/bin/pytest -q
