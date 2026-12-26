@@ -25,7 +25,7 @@ jobs:
       - name: Install Chamber CLI & pytest
         run: |
           uv venv --clear
-          uv pip install pytest "git+https://github.com/tsinghua-fib-lab/chamber.git"
+          uv pip install pytest scipy "git+https://github.com/tsinghua-fib-lab/chamber.git"
 
       - name: Check registry.json has no drift
         env:
