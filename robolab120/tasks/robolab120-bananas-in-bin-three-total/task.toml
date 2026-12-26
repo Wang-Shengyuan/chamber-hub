@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-bananas-in-bin-three-total"
+description = "Make sure there are 3 (three) bananas in the grey bin."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["moderate", "relational", "visual", "semantics", "counting"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "BananasInBinThreeTotalTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 900

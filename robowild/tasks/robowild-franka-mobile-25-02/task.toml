@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-franka-mobile-25-02"
+description = "Take the crystal commemorative award labeled \"INNOVATION CHALLENGE 2026 WINNER\" from the honor wall and put it inside the meeting-room safe. The safe combination is 62."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "25-02", robot_type = "franka_mobile", max_steps = 200 }
+observe = { cameras = ["left_cam", "right_cam", "wrist_cam"] }
+max_steps = 200

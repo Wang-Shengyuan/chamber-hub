@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-dexmate-01-04"
+description = "Take the helmet out of the cabinet and place it on the shoe bench, then set out the high-top Converse shoes side by side on the carpet directly in front of the bench so they are ready to be put on"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "01-04", robot_type = "Dexmate", max_steps = 200 }
+observe = { cameras = ["head_cam", "wrist_cam_left", "wrist_cam_right"] }
+max_steps = 200

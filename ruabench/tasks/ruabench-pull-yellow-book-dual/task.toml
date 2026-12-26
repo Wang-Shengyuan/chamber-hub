@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-pull-yellow-book-dual"
+description = "Steady the neighboring books with one arm, extract the target book from the row with the other arm without disturbing its neighbors, and lay it flat on the table."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "BOOK-EXTRACT-DUAL-01", mode = "offline" }
+observe = { cameras = ["external", "wrist_left", "wrist_right"] }
+max_steps = 3600

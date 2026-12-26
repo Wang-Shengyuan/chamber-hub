@@ -1,0 +1,1 @@
+Complete the equation by selecting the correct missing number or operator and placing it on the pad, then reset the robot arm.

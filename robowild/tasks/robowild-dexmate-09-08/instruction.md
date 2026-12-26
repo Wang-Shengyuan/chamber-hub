@@ -1,0 +1,1 @@
+Lower and align the separatory funnel so that its outlet is within approximately 3 cm directly above the conical-flask opening, tighten the height-lock knob so the funnel stays in place, and turn the stopcock to the open position.

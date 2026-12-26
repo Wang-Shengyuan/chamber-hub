@@ -1,0 +1,12 @@
+[dataset]
+name = "libero-pro"
+version = "1.0"
+description = "LIBERO-Pro perturbations, combinations and position sweep"
+kind = "world"
+tasks = ["tasks/*/*"]
+
+[runtime]
+graphics = "egl"
+
+[runtime.prepend_path]
+PYTHONPATH = ["$PRO_ROOT"]

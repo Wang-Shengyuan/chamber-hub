@@ -1,0 +1,1 @@
+Insert the three tubes into the rack one by one.

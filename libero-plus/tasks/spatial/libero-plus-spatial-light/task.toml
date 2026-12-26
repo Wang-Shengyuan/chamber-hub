@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-spatial-light"
+description = "LIBERO-Plus spatial / Light Conditions"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_spatial", "light"]
+episode_space = { kind = "finite", count = 292 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_spatial", axis = "light" }
+observe = { cameras = ["agentview", "wrist"] }

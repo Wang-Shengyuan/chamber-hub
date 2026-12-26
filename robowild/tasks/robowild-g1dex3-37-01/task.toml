@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-g1dex3-37-01"
+description = "Stack the chips in the pot beside the community cards by their values, and sort the stacks from the smallest value to the largest in one line from left to right."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "37-01", robot_type = "G1Dex3", max_steps = 200 }
+observe = { cameras = ["head_cam", "wrist_cam_left", "wrist_cam_right"] }
+max_steps = 200

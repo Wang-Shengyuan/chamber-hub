@@ -1,0 +1,1 @@
+Find the hidden ball, load and release it on the ramp before the gate opens, and position and release a board to guide it into the basket, finishing with the cups on their pads and the ball settled in the basket.

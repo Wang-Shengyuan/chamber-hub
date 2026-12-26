@@ -1,0 +1,523 @@
+"""RoboTwin 2.0 qpos evaluation, one simulator per Chamber worker."""
+
+import gc
+import inspect
+import os
+import random
+import sys
+import weakref
+from contextlib import ExitStack, contextmanager, nullcontext
+from copy import deepcopy
+from functools import partial
+from importlib import import_module
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import yaml
+
+
+@contextmanager
+def _assets(root):
+    # Upstream resolves meshes and textures relative to the process cwd.
+    previous = Path.cwd()
+    os.chdir(root)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+
+
+def _yaml(path):
+    return yaml.safe_load(path.read_text())
+
+
+def _accepts(method, name):
+    # **kwargs alone is not evidence that an upstream version honors an option.
+    try:
+        param = inspect.signature(method).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        param.KEYWORD_ONLY,
+        param.POSITIONAL_OR_KEYWORD,
+    )
+
+
+def _clutter_guard(task):
+    """Some releases add table bias to shared list defaults in place."""
+    method = inspect.getattr_static(task, "get_cluttered_table", None)
+    if not inspect.isfunction(method):
+        return None
+    try:
+        signature = inspect.signature(method)
+    except (TypeError, ValueError):
+        return None
+    ranges = {
+        name: param.default
+        for name, param in signature.parameters.items()
+        if name in ("xlim", "ylim", "zlim") and isinstance(param.default, list)
+    }
+    if not ranges:
+        return None
+
+    def guarded(self, *args, **kwargs):
+        bound = signature.bind(self, *args, **kwargs)
+        for name, default in ranges.items():
+            if name not in bound.arguments:
+                bound.arguments[name] = default.copy()
+        return method(*bound.args, **bound.kwargs)
+
+    return guarded
+
+
+class _SceneFactories:
+    """Local facade for the base task's SAPIEN import during setup only.
+
+    Only reuse a single default-constructed pair. Forward everything else,
+    including scene construction, to the original runtime.
+    """
+
+    def __init__(self, module, pair):
+        self.module = module
+        self.pair = pair
+        self.created = {}
+        self.compatible = True
+
+    def __getattr__(self, name):
+        return getattr(self.module, name)
+
+    def _make(self, name, args, kwargs):
+        if args or kwargs or name in self.created:
+            self.compatible = False
+            if self.pair:
+                raise RuntimeError("SAPIEN constructor changed")
+        value = (
+            self.pair[name]
+            if self.pair
+            else getattr(self.module, name)(*args, **kwargs)
+        )
+        self.created[name] = value
+        return value
+
+    def Engine(self, *args, **kwargs):
+        return self._make("Engine", args, kwargs)
+
+    def SapienRenderer(self, *args, **kwargs):
+        return self._make("SapienRenderer", args, kwargs)
+
+    def handles(self, env):
+        if (
+            self.compatible
+            and len(self.created) == 2
+            and self.created["Engine"] is getattr(env, "engine", None)
+            and self.created["SapienRenderer"] is getattr(env, "renderer", None)
+        ):
+            return self.created
+        return None
+
+
+def _lazy_robot(robot):
+    """Defer only the pinned MPlib setup. Even qpos may need TOPP at first use."""
+
+    class JointRobot(robot):
+        def set_planner(self, *args, **kwargs):
+            self._pending_planner = (args, kwargs)
+
+        def __getattribute__(self, name):
+            if name in ("left_planner", "right_planner", "left_mplib", "right_mplib"):
+                pending = vars(self).pop("_pending_planner", None)
+                if pending is not None:
+                    args, kwargs = pending
+                    super().set_planner(*args, **kwargs)
+            return super().__getattribute__(name)
+
+    return JointRobot
+
+
+@contextmanager
+def _selected_rig(rig, names):
+    """Legacy get_obs reads the rig lists directly. Restore them even on failure."""
+    with ExitStack() as scope:
+        if names is not None:
+            pairs = list(
+                zip(rig.static_camera_name, rig.static_camera_list, strict=True)
+            )
+            keep = [(n, c) for n, c in pairs if n in names]
+            if len(keep) != len(pairs):
+                scope.enter_context(
+                    patch.object(rig, "static_camera_name", [n for n, _ in keep])
+                )
+                scope.enter_context(
+                    patch.object(rig, "static_camera_list", [c for _, c in keep])
+                )
+                if hasattr(rig, "static_camera_num"):
+                    scope.enter_context(
+                        patch.object(rig, "static_camera_num", len(keep))
+                    )
+            if not {"left_camera", "right_camera"}.intersection(names):
+                scope.enter_context(patch.object(rig, "collect_wrist_camera", False))
+        yield
+
+
+class RoboTwinWorld:
+    def __init__(
+        self,
+        task_name,
+        config_name,
+        *,
+        cameras=None,
+        include_depth=True,
+        reuse_renderer=False,
+        lazy_planner=False,
+    ):
+        self.root = (
+            Path(os.getenv("ROBOTWIN_ROOT", "/opt/RoboTwin")).expanduser().resolve()
+        )
+        if not (self.root / "envs/_base_task.py").is_file():
+            raise FileNotFoundError(
+                "Set ROBOTWIN_ROOT to the RoboTwin 2.0 checkout with assets"
+            )
+        if not task_name.isidentifier() or not config_name.isidentifier():
+            raise ValueError("Expected RoboTwin task and config names")
+        if str(self.root) not in sys.path:
+            sys.path.insert(0, str(self.root))
+        with _assets(self.root):
+            self.task = getattr(import_module(f"envs.{task_name}"), task_name)
+        self._clutter = _clutter_guard(self.task)
+        configs = self.root / "task_config"
+        args = _yaml(configs / f"{config_name}.yml")
+        if args["embodiment"] != ["aloha-agilex"]:
+            raise ValueError("Expected the dual-arm aloha-agilex embodiment")
+        robot = _yaml(configs / "_embodiment_config.yml")["aloha-agilex"]["file_path"]
+        for side in ("left", "right"):
+            args[f"{side}_robot_file"] = robot
+            args[f"{side}_embodiment_config"] = _yaml(self.root / robot / "config.yml")
+        camera = args["camera"]
+        types = {
+            item["name"]: item["type"]
+            for item in args["left_embodiment_config"]["static_camera_list"]
+            if item["name"] != "head_camera"
+        }
+        if camera["collect_head_camera"]:
+            types["head_camera"] = camera["head_camera_type"]
+        if camera["collect_wrist_camera"]:
+            for side in ("left", "right"):
+                types[f"{side}_camera"] = camera["wrist_camera_type"]
+        sizes = _yaml(configs / "_camera_config.yml")
+        self.resolution = {
+            name: [sizes[t]["w"], sizes[t]["h"]] for name, t in types.items()
+        }
+        self.cameras = None if cameras is None else tuple(cameras)
+        if self.cameras is not None:
+            if not self.cameras or not set(self.cameras).issubset(types):
+                raise ValueError(
+                    "Expected a nonempty subset of configured RoboTwin cameras"
+                )
+            self.resolution = {n: self.resolution[n] for n in self.cameras}
+        self.include_depth = include_depth
+        if not include_depth and "data_type" in args:
+            args["data_type"]["depth"] = False
+        self.reuse_renderer = reuse_renderer
+        self.lazy_planner = lazy_planner
+        self._handles = None
+        self._pid = os.getpid()
+        args.update(
+            task_name=task_name,
+            task_config=config_name,
+            dual_arm_embodied=True,
+            eval_mode=True,
+            render_freq=0,
+            collect_data=False,
+            eval_video_log=False,
+        )
+        self.args = args
+        self.env = None
+        self.agent_session = False
+
+    def set_agent_session(self, enabled):
+        self.agent_session = enabled
+
+    def _setup(self, seed):
+        random.seed(seed)
+        self.env = self.task()
+        base = sys.modules.get("envs._base_task")
+        runtime = getattr(base, "sapien", None)
+        robot = getattr(base, "Robot", None)
+        args = (
+            deepcopy(self.args)
+            if self.reuse_renderer or self.lazy_planner
+            else self.args
+        )
+        factories = None
+        with _assets(self.root), ExitStack() as scope:
+            if self._clutter is not None:
+                clutter = partial(self._clutter, self.env)
+                scope.enter_context(
+                    patch.object(self.env, "get_cluttered_table", clutter)
+                )
+            if self.reuse_renderer and runtime is not None:
+                factories = _SceneFactories(runtime, self._handles)
+                scope.enter_context(patch.object(base, "sapien", factories))
+            if self.lazy_planner and args.get("action_mode", "qpos") == "qpos":
+                setter = getattr(robot, "set_planner", None)
+                if _accepts(self.env.setup_demo, "lazy_planner"):
+                    args["lazy_planner"] = True
+                elif getattr(setter, "__name__", "") == "_pilot_set_planner":
+                    scope.enter_context(patch.object(base, "Robot", _lazy_robot(robot)))
+            self.env.setup_demo(now_ep_num=0, seed=seed, is_test=True, **args)
+        self._handles = factories.handles(self.env) if factories else None
+        self._obs_kwargs = {}
+        if self.cameras is not None and _accepts(self.env.get_obs, "cameras"):
+            self._obs_kwargs["cameras"] = self.cameras
+        if not self.include_depth and _accepts(self.env.get_obs, "include_depth"):
+            self._obs_kwargs["include_depth"] = False
+
+    def reset(self, seed=0, options=None):
+        from envs.utils.create_actor import UnStableError
+
+        # As in eval_policy.py, skip only scenes rejected by the stability test.
+        self._release_scene(keep_renderer=self.reuse_renderer)
+        for offset in range(10):
+            actual = (seed + offset) % (2**32)
+            while True:
+                try:
+                    self._setup(actual)
+                    return self._first_observation(seed, actual)
+                except UnStableError:
+                    self.close()
+                    if offset == 9:
+                        raise
+                    break
+                except Exception:
+                    self.close()
+                    if not (self.reuse_renderer or self.lazy_planner):
+                        raise
+                    # Retry this seed once, including first-frame failures.
+                    self.reuse_renderer = self.lazy_planner = False
+
+    def _first_observation(self, seed, actual):
+        # Three graders read scene metadata normally set by the expert's play_once.
+        # Reproduce only its initial pose tests, without executing expert actions.
+        from envs.utils import ArmTag, get_face_prod
+
+        env = self.env
+        if env.task_name == "open_laptop":
+            face = get_face_prod(env.laptop.get_pose().q, [1, 0, 0], [1, 0, 0])
+            env.arm_tag = ArmTag("left" if face > 0 else "right")
+        elif env.task_name in ("place_object_scale", "put_object_cabinet"):
+            position = env.object.get_pose().p
+            env.arm_tag = ArmTag("right" if position[0] > 0 else "left")
+            if env.task_name == "put_object_cabinet":
+                env.origin_z = position[2]
+        obs = self._observe()
+        info = {"task_name": self.args["task_name"], "seed": seed, "scene_seed": actual}
+        for key in ("A", "B"):
+            model = getattr(self.env, f"selected_modelname_{key}", None)
+            if model:
+                info[key] = str(model)
+        obs["info"] = info
+        return obs
+
+    def _observe(self):
+        self.images = None
+        return dict(**self.render_snapshot(), **self._state())
+
+    def _state(self):
+        robot = self.env.robot
+        joints, arms = [], {}
+        for side in ("left", "right"):
+            q = getattr(robot, f"get_{side}_arm_real_jointState")()
+            joints.extend(q)
+            arms[side] = {
+                "joint_positions": q[:-1],
+                "gripper_position": q[-1],
+                "ee_pose": getattr(robot, f"get_{side}_ee_pose")(),
+            }
+        return {
+            "proprio": np.asarray(joints, dtype=float).tolist(),
+            "robot_state": {"frame": "world", "arms": arms},
+        }
+
+    def render_snapshot(self):
+        images = self.render()
+        return {
+            "images": images,
+            "depths": self.depths,
+            "cameras_meta": self.cameras_meta,
+        }
+
+    def render(self):
+        if self.images is not None:
+            return self.images.copy()
+        subset = self.cameras if "cameras" not in self._obs_kwargs else None
+        capture = _selected_rig(self.env.cameras, subset) if subset else nullcontext()
+        with _assets(self.root), capture:
+            raw = self.env.get_obs(**self._obs_kwargs)
+        self.images = {
+            name: np.ascontiguousarray(camera["rgb"])
+            for name, camera in raw["observation"].items()
+            if "rgb" in camera and (self.cameras is None or name in self.cameras)
+        }
+        if self.cameras is not None and set(self.images) != set(self.cameras):
+            self.images = None
+            raise ValueError("RoboTwin did not return all requested cameras")
+        # get_obs has already taken the pictures and queried the CV matrices.
+        # Read the same exposure's GL position buffer before any scene update.
+        if self.include_depth:
+            rig = self.env.cameras
+            cameras = dict(
+                zip(rig.static_camera_name, rig.static_camera_list, strict=True)
+            )
+            if rig.collect_wrist_camera:
+                cameras.update(
+                    left_camera=rig.left_camera, right_camera=rig.right_camera
+                )
+        self.depths, self.cameras_meta = {}, {}
+        for name, rgb in self.images.items():
+            camera = raw["observation"][name]
+            if self.include_depth:
+                position = cameras[name].get_picture("Position")
+                self.depths[name] = np.ascontiguousarray(
+                    -position[:, :, 2], dtype=np.float32
+                )
+            # SAPIEN 3.0b1 returns a 3x4 OpenCV transform.
+            extrinsics = np.eye(4)
+            extrinsics[:3] = camera["extrinsic_cv"][:3]
+            self.cameras_meta[name] = {
+                "width": rgb.shape[1],
+                "height": rgb.shape[0],
+                "intrinsics": camera["intrinsic_cv"].tolist(),
+                "extrinsics": extrinsics.tolist(),
+                "convention": "world_to_cam",
+                "axes": "opencv",
+            }
+        return self.images.copy()
+
+    def step(self, action, render=True):
+        qpos = np.asarray(action, dtype=float)
+        if qpos.shape != (14,) or not np.isfinite(qpos).all():
+            raise ValueError("Expected 14 finite joint and gripper targets")
+        with _assets(self.root):
+            # take_action otherwise short-circuits the interpolation and latches
+            # eval_success. Keep the real predicate for the trusted grader.
+            if self.agent_session:
+                predicate = self.env.check_success
+                self.env.check_success = lambda: False
+                try:
+                    self.env.take_action(qpos, action_type="qpos")
+                finally:
+                    self.env.check_success = predicate
+            else:
+                self.env.take_action(qpos, action_type="qpos")
+            self.images = None
+            obs = self._observe() if render else self._state()
+            result = self.grade()
+        success = result["success"]
+        timeout = not success and result["steps"] >= self.env.step_lim
+        return obs, result["reward"], success, timeout, {"success": success}
+
+    def grade(self):
+        success = bool(self.env.check_success())
+        return {
+            "success": success,
+            "reward": float(success),
+            "steps": self.env.take_action_cnt,
+        }
+
+    def action_space_info(self):
+        fields = []
+        for side in ("left", "right"):
+            fields.extend(
+                [
+                    {
+                        "name": f"{side}_arm",
+                        "size": 6,
+                        "unit": "rad",
+                        "mode": "absolute",
+                        "low": -np.pi,
+                        "high": np.pi,
+                        "description": "Joint targets 1–6",
+                    },
+                    {
+                        "name": f"{side}_gripper",
+                        "size": 1,
+                        "unit": "normalized",
+                        "mode": "absolute",
+                        "low": 0.0,
+                        "high": 1.0,
+                        "description": "Opening (0 closed, 1 open)",
+                    },
+                ]
+            )
+        return {
+            "dim": 14,
+            "low": -np.pi,
+            "high": np.pi,
+            "fields": fields,
+            "control_mode": "joint_abs",
+            "frame": "joint",
+            "rotation_rep": "joint_angles",
+            "scale": 1.0,
+            "robot_spec": {
+                "arms": {
+                    side: {
+                        "dof": 6,
+                        "gripper": {"open": 1, "close": 0},
+                        "tcp_frame": "ee",
+                        "tcp_offset": [0.12, 0, 0],
+                    }
+                    for side in ("left", "right")
+                }
+            },
+            "description": "Left then right, each arm followed by its gripper",
+            "observation_spec": {
+                "cameras": list(getattr(self, "resolution", {})),
+                "resolution": getattr(self, "resolution", None),
+                "has_depth": getattr(self, "include_depth", True),
+                "proprio_fields": fields,
+                "description": "Variable-duration joint trajectories at a 250 Hz physics rate.",
+            },
+        }
+
+    def _release_scene(self, *, keep_renderer):
+        handles, self._handles = self._handles, None
+        self.images, self.depths, self.cameras_meta = {}, {}, {}
+        if self.env is None:
+            return
+        env, self.env = self.env, None
+        scene = None
+        if keep_renderer and handles and self._pid == os.getpid():
+            try:
+                scene = weakref.ref(env.scene)
+            except (AttributeError, TypeError):
+                pass  # No proof of scene disposal: use fresh constructors.
+        try:
+            env.close_env()
+        finally:
+            del env
+            gc.collect()
+        if scene is not None and scene() is None:
+            self._handles = handles
+
+    def close(self):
+        self._release_scene(keep_renderer=False)
+
+
+def make_world(
+    task_name: str,
+    config_name: str = "demo_clean",
+    *,
+    cameras=None,
+    include_depth=True,
+    reuse_renderer=False,
+    lazy_planner=False,
+):
+    return RoboTwinWorld(
+        task_name,
+        config_name,
+        cameras=cameras,
+        include_depth=include_depth,
+        reuse_renderer=reuse_renderer,
+        lazy_planner=lazy_planner,
+    )

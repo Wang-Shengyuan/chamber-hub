@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2op_robust_posegen_pick_common_sense"
+description = "posegen pick common sense"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 100 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "g2op_robust_posegen_pick_common_sense" }

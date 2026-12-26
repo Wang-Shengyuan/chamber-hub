@@ -1,0 +1,1 @@
+Observe the object placement order, remember it, then place the corresponding objects into the basket in the same order.

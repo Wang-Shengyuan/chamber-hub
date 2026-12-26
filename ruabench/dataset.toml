@@ -1,0 +1,19 @@
+[dataset]
+name = "ruabench"
+version = "0.2.0"
+description = "Official RUABench dynamic manipulation tasks (65 tasks, 73 configurations)"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "kit"
+startup_timeout_s = 600
+reset_timeout_s = 900
+required_env = ["RUABENCH_ROOT", "RUABENCH_USD_ASSETS"]
+
+# Official process/milestone credit divided by 100. Completion always pays 1.
+[defaults.chamber.reward_spec]
+raw_min = 0
+raw_max = 100
+normalized = true
+binary_success = true

@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/arxone_crsemb_pour_50ml_into_graduated_cylinder"
+description = "pour 50ml into graduated cylinder"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 10 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "arxone_crsemb_pour_50ml_into_graduated_cylinder" }

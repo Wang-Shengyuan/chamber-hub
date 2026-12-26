@@ -1,0 +1,1 @@
+Keep the conveyor running, pick up toys and figurines and place them in the front tabletop reject bin, flip upside-down cartons and mailers label-up back onto the belt, and leave already label-up parcels untouched.

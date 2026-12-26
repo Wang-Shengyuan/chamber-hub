@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/10-environment-object-language-9"
+description = "place yellow and white mug in microwave and close door"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "combined", "environment", "object", "language"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 520
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", variant = "environment+object+language", task = "KITCHEN_SCENE6_put_the_yellow_and_white_mug_in_the_microwave_and_close_it" }
+observe = { cameras = ["agentview", "wrist"] }

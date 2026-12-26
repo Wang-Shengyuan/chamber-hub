@@ -1,0 +1,19 @@
+schema_version = "1.1"
+
+[task]
+name = "instructmove/instructmove-pick-attribute-piperx-unseen-instance"
+description = "Lift the object with the requested color."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["pick_attribute", "piperx", "unseen_instance"]
+episode_space = { kind = "finite", count = 100 }
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-instructmove:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task = "pick_attribute", robot = "piperx", split = "unseen_instance" }
+observe = { cameras = ["static_camera", "left_hand_camera", "right_hand_camera"] }
+max_steps = 300

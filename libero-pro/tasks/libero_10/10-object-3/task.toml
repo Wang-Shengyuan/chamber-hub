@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/10-object-3"
+description = "put the black bowl in the bottom drawer of the cabinet and close it"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "single", "object"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 520
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", variant = "object", task = "KITCHEN_SCENE4_put_the_black_bowl_in_the_bottom_drawer_of_the_cabinet_and_close_it" }
+observe = { cameras = ["agentview", "wrist"] }

@@ -1,0 +1,1 @@
+Rinse the seated filter with 30 g of water, lift the filter clear to drain the rinse water into the waste cup and reseat both on the scale, add 20 g of grounds and return the dosing cup, pour water to 100 g, 200 g, and 300 g across three stages with upright pauses and full drawdown, place the used filter in the left tray, and return the kettle to its coaster.

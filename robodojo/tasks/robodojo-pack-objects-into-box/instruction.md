@@ -1,0 +1,1 @@
+Place all the objects into the box with their front sides facing left.

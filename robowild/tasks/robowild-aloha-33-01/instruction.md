@@ -1,0 +1,1 @@
+Take one long board from the storage-room lumber rack to the repair room. Leave it standing upright, leaning against the wall immediately to the left of the inside doorway, without blocking the doorway.

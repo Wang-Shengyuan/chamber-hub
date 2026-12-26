@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-block-stacking-specified-order"
+description = "Stack the blocks in the order from bottom to top: red, blue, green, yellow"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["complex", "procedural", "visual", "stacking", "color"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "BlockStackingSpecifiedOrderTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 1350

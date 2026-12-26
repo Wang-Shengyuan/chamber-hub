@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "robodojo/robodojo-organize-table"
+description = "Place the alarm clock on the drawer, put the figurine on the stand, place the mouse on the mouse pad, and push the keyboard into the frame."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+episode_space = { kind = "finite", count = 55 }
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robodojo:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_name = "organize_table" }
+observe = { cameras = ["cam_head", "cam_left_wrist", "cam_right_wrist"] }
+max_steps = 1000

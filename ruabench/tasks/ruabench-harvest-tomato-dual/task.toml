@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-harvest-tomato-dual"
+description = "Track the bare tomato plant moving along the conveyor, hold the ripe red tomato gently with the right arm, cut its stem with the left shears, and place it into the basket."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "B-TOMATO-CONVEYOR-01", mode = "offline" }
+observe = { cameras = ["external", "wrist_left", "wrist_right"] }
+max_steps = 600

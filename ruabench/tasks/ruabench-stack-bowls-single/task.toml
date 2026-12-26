@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-stack-bowls-single"
+description = "Collect the three bowls from the conveyor and nest them by size in the tray on the worktable with the largest on the bottom."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "W-U02", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 2200

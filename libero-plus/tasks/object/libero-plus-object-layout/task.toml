@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-object-layout"
+description = "LIBERO-Plus object / Objects Layout"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_object", "layout"]
+episode_space = { kind = "finite", count = 403 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_object", axis = "layout" }
+observe = { cameras = ["agentview", "wrist"] }

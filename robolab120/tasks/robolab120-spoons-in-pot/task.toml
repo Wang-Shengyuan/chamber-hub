@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-spoons-in-pot"
+description = "Put all of the serving spoons with no holes in the pot"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["complex", "procedural", "visual", "reorientation", "semantics", "affordance"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "SpoonsInPotTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 2700

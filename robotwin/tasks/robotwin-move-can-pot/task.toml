@@ -1,0 +1,20 @@
+schema_version = "1.1"
+
+[task]
+name = "robotwin/robotwin-move-can-pot"
+description = "Move the can next to the pot."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 4.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robotwin:2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_name = "move_can_pot" }
+max_steps = 400
+
+[metadata.chamber.world.observe]
+cameras = ["head_camera", "left_camera", "right_camera", "front_camera"]
+image_hw = [240, 320]

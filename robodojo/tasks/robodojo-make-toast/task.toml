@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "robodojo/robodojo-make-toast"
+description = "Pick up two slices of bread, place them into the toaster, and press the lever down."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+episode_space = { kind = "finite", count = 70 }
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robodojo:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_name = "make_toast" }
+observe = { cameras = ["cam_head", "cam_left_wrist", "cam_right_wrist"] }
+max_steps = 1400

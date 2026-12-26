@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/agilex_crsemb_open_short_trash_can_and_throw_garbage"
+description = "open short trash can and throw garbage"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 10 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "agilex_crsemb_open_short_trash_can_and_throw_garbage" }

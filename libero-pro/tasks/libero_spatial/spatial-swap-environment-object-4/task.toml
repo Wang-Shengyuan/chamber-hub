@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/spatial-swap-environment-object-4"
+description = "Pick the akita black bowl in the top layer of the wooden cabinet and place it on the plate"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_spatial", "combined", "swap", "environment", "object"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 220
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_spatial", variant = "swap+environment+object", task = "pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate" }
+observe = { cameras = ["agentview", "wrist"] }

@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-object-robot"
+description = "LIBERO-Plus object / Robot Initial States"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_object", "robot"]
+episode_space = { kind = "finite", count = 398 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_object", axis = "robot" }
+observe = { cameras = ["agentview", "wrist"] }

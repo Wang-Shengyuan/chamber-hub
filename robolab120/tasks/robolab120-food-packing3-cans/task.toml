@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-food-packing3-cans"
+description = "Pack canned foods into the bin"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["moderate", "visual", "semantics"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "FoodPacking3CansTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 3600

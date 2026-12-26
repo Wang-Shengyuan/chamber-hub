@@ -1,0 +1,1 @@
+Clear the tall obstacles from the track into the carton, close its flaps, and release it securely on the moving tray before the tray crosses the shipping line while letting the train complete a collision-free lap.

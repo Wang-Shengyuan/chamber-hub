@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-dexmate-22-07"
+description = "Move the red velvet cake on its cutting board from the mini fridge to the dining table between the pizza boxes."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "22-07", robot_type = "Dexmate", max_steps = 100 }
+observe = { cameras = ["head_cam", "wrist_cam_left", "wrist_cam_right"] }
+max_steps = 100

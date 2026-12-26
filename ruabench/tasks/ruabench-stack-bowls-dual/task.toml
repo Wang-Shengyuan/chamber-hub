@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-stack-bowls-dual"
+description = "Collect the three bowls from the moving conveyor with both arms and nest them by size in the receiver tray with the largest bowl on the bottom."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "W-U02-DUAL", mode = "offline" }
+observe = { cameras = ["external", "wrist_left", "wrist_right"] }
+max_steps = 2200

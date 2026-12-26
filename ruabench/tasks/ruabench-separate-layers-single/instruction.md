@@ -1,0 +1,1 @@
+Pour the liquid mixture from the transfer cup into the separating funnel, put that cup on its mat, collect only the purple liquid layer from the separating funnel in the collection beaker beneath it, and close the funnel valve.

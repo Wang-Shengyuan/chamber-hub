@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/goal-initial-pose-position-angle-6"
+description = "Put the cream cheese on the bowl"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_goal", "robustness", "initial_pose_position_angle"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 300
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_goal", variant = "initial_pose_position_angle", task = "put_the_cream_cheese_in_the_bowl" }
+observe = { cameras = ["agentview", "wrist"] }

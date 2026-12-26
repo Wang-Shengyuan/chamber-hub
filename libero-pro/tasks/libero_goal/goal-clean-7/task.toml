@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/goal-clean-7"
+description = "Turn on the stove"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_goal", "robustness", "clean"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 300
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_goal", variant = "clean", task = "turn_on_the_stove" }
+observe = { cameras = ["agentview", "wrist"] }

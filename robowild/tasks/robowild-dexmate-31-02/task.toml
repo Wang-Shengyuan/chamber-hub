@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-dexmate-31-02"
+description = "Take the snack box off the top shelf of the wooden rack and put it in the dusty white storage box. Make sure both snack boxes stay inside, then put the storage box back roughly where it was."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "31-02", robot_type = "Dexmate", max_steps = 100 }
+observe = { cameras = ["head_cam", "wrist_cam_left", "wrist_cam_right"] }
+max_steps = 100

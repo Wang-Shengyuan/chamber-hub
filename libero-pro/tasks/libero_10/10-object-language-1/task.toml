@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/10-object-language-1"
+description = "place cream cheese box and butter into basket"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "combined", "object", "language"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 520
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", variant = "object+language", task = "LIVING_ROOM_SCENE2_put_both_the_cream_cheese_box_and_the_butter_in_the_basket" }
+observe = { cameras = ["agentview", "wrist"] }

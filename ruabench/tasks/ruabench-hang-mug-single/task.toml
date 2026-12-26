@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-hang-mug-single"
+description = "Hang the mug by its handle on the rack's peg."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "W-U07", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 2200

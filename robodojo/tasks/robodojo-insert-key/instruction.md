@@ -1,0 +1,1 @@
+Pick up the key, hand it over to the other hand, insert it into the keyhole, then turn it.

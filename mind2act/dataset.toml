@@ -1,0 +1,12 @@
+[dataset]
+name = "mind2act"
+version = "1.0"
+description = "Mind2Act Mini World task and difficulty combinations (24)"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "kit"
+startup_timeout_s = 600
+reset_timeout_s = 600
+required_env = ["MIND2ACT_ASSETS"]

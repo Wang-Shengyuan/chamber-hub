@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/10-object-shape-8"
+description = "put both moka pots on the stove"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "robustness", "object_shape"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 520
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", variant = "object_shape", task = "KITCHEN_SCENE8_put_both_moka_pots_on_the_stove" }
+observe = { cameras = ["agentview", "wrist"] }

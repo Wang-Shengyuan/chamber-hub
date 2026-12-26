@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-bank-hidden-ball-single"
+description = "Find the hidden ball, load and release it on the ramp before the gate opens, and position and release a board to guide it into the basket, finishing with the cups on their pads and the ball settled in the basket."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "CUP-BOUNCE-01", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 2200

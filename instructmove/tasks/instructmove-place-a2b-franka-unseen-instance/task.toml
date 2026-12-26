@@ -1,0 +1,19 @@
+schema_version = "1.1"
+
+[task]
+name = "instructmove/instructmove-place-a2b-franka-unseen-instance"
+description = "Pick the specified object and place it in the requested receptacle."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["place_a2b", "franka", "unseen_instance"]
+episode_space = { kind = "finite", count = 100 }
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-instructmove:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task = "place_a2b", robot = "franka", split = "unseen_instance" }
+observe = { cameras = ["ext1_camera", "ext2_camera", "wrist_camera"] }
+max_steps = 300

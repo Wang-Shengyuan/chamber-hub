@@ -1,0 +1,1 @@
+Take the banana bowl off the conveyor and place it securely on the worktable, halve the banana on the cutting board, return the knife to its cradle, and return both halves in the original bowl to the conveyor.

@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2crsb90d_finemanip_insert_straw_into_milk_tea_cup"
+description = "insert straw into milk tea cup"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 10 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "g2crsb90d_finemanip_insert_straw_into_milk_tea_cup" }

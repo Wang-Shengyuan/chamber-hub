@@ -1,0 +1,16 @@
+schema_version = "1.1"
+
+[task]
+name = "libero/libero-spatial-5"
+description = "pick up the black bowl on the ramekin and place it on the plate"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-libero:1.0" }
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_spatial", task_id = 5 }
+observe = { cameras = ["agentview", "wrist"] }

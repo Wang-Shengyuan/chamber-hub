@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-pack-order-single"
+description = "Pack the carton to match the latest screen order, return cancelled items, and deliver the closed carton to the moving tray."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "C-ORDER-CARTON-LAPTOP", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 6000

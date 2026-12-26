@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-dexmate-04-09"
+description = "Unlock the wall-mounted safe with the code 10-25-5, then pull its door open at least 60 degrees. Viewed from the front, turn the dial clockwise for at least three full turns and stop at 10; turn counterclockwise past 10 once and stop at 25 on the second pass; then turn clockwise directly to 5. Pause briefly at each number to register it, and wait for the bolts to retract before pulling the door open."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "04-09", robot_type = "Dexmate", max_steps = 200 }
+observe = { cameras = ["head_cam", "wrist_cam_left", "wrist_cam_right"] }
+max_steps = 200

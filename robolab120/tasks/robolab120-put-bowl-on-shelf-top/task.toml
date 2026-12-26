@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-put-bowl-on-shelf-top"
+description = "Put the serving bowl anywhere on the shelf in front of you"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["simple", "relational", "spatial"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "PutBowlOnShelfTopTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 900

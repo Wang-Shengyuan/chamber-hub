@@ -1,0 +1,49 @@
+[dataset]
+name = "geniesim"
+version = "4.0"
+description = "Genie Sim / RoboColiseum, native Isaac rule-tree tasks"
+kind = "world"
+tasks = ["tasks/*"]
+
+[[assets]]
+name = "geniesim_source"
+version = "ae14ebbae2ddaef81ad304ae8ec702c56c105a95"
+format = "repo"
+
+[[assets]]
+name = "geniesim_assets"
+version = "12f41e388a953cc2aeb0fe5b8eb516750c8321d9"
+format = "usd"
+
+[[assets]]
+name = "geniesim_kit_cache"
+version = "6.2"
+optional = true
+
+[runtime]
+graphics = "kit"
+cpu_threads = 4
+reset_timeout_s = 900
+warm_reset = true
+
+[runtime.prepend_path]
+LD_LIBRARY_PATH = ["/opt/ros/jazzy/lib", "/opt/ros/jazzy/lib/x86_64-linux-gnu"]
+PYTHONPATH = ["/opt/ros/jazzy/lib/python3.12/site-packages"]
+
+[runtime.asset_mounts]
+geniesim_source = "/workspace"
+geniesim_assets = "/geniesim_assets"
+
+[defaults.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 22.0 }
+reward_spec = { raw_min = 0.0, raw_max = 1.0, normalized = true, binary_success = false }
+
+[defaults.chamber.world]
+adapter = "adapter.py:make_world"
+max_steps = 1200
+observe = { cameras = ["head", "left_hand", "right_hand"] }
+
+[defaults.chamber.world.deps]
+docker_image = "yonhdee/genie_sim:geniesim4@sha256:586f509cb924b02dc2fbdeacad0c0c8ce547e09c1e4625b4f14e3f429aac4ad5"

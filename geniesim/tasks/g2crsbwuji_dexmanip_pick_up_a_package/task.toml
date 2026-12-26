@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2crsbwuji_dexmanip_pick_up_a_package"
+description = "pick up a package"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 10 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "g2crsbwuji_dexmanip_pick_up_a_package" }

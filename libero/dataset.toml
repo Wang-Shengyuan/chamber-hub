@@ -1,0 +1,13 @@
+[dataset]
+name = "libero"
+version = "1.0"
+description = "Official LIBERO interactive tasks (130)"
+kind = "world"
+tasks = ["tasks/*/*"]
+
+[runtime]
+graphics = "egl"
+
+[defaults.chamber.episode_space]
+kind = "finite"
+count = 50

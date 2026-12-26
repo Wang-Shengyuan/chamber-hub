@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/goal-swap-environment-object-language-8"
+description = "place the bowl on top of the plate"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_goal", "combined", "swap", "environment", "object", "language"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 300
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_goal", variant = "swap+environment+object+language", task = "put_the_bowl_on_the_plate" }
+observe = { cameras = ["agentview", "wrist"] }

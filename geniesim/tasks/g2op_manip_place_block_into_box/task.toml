@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2op_manip_place_block_into_box"
+description = "place block into box"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 20 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "g2op_manip_place_block_into_box" }

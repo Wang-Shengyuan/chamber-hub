@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-separate-and-assay-sample-single"
+description = "Pour the two-phase sample from the source beaker into the separatory funnel and wait for separation, collect only the lower aqueous layer in the receiving beaker and close the funnel valve before the upper layer enters, carry that same receiving beaker upright to the mat beneath the burette, titrate the collected liquid with mixing pauses until the cyan endpoint, and finish with both valves closed and the beaker and valves released."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "C-EXTRACT-TITRATE", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 6000

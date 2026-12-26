@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robowild/robowild-franka-mobile-29-06"
+description = "Rinse the carrot in the sink."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 24.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robowild:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "29-06", robot_type = "franka_mobile", max_steps = 100 }
+observe = { cameras = ["left_cam", "right_cam", "wrist_cam"] }
+max_steps = 100

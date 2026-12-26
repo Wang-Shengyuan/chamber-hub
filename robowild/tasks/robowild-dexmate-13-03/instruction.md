@@ -1,0 +1,1 @@
+Place the green shampoo bottle and the body wash bottle labeled IKKARI upright in the middle section of the shelf over the bathtub, and move the rubber duck from the center to the section closest to the outer edge of the bathtub.

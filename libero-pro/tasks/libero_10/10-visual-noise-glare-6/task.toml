@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/10-visual-noise-glare-6"
+description = "put the white mug on the plate and put the chocolate pudding to the right of the plate"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "robustness", "visual_noise_glare"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 520
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", variant = "visual_noise_glare", task = "LIVING_ROOM_SCENE6_put_the_white_mug_on_the_plate_and_put_the_chocolate_pudding_to_the_right_of_the_plate" }
+observe = { cameras = ["agentview", "wrist"] }

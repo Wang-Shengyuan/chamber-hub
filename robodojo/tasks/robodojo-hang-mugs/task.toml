@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "robodojo/robodojo-hang-mugs"
+description = "Hang all the mugs on the mug rack."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+episode_space = { kind = "finite", count = 30 }
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robodojo:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_name = "hang_mugs" }
+observe = { cameras = ["cam_head", "cam_left_wrist", "cam_right_wrist"] }
+max_steps = 800

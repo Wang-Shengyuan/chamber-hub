@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-10-light"
+description = "LIBERO-Plus 10 / Light Conditions"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "light"]
+episode_space = { kind = "finite", count = 274 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", axis = "light" }
+observe = { cameras = ["agentview", "wrist"] }

@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "maniskill3/maniskill3-rotatevalvelevel1"
+description = "Turn the valve in the required direction through the target angle."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-maniskill3:1.0" }
+adapter = "gymnasium"
+env_id = "mani_skill.envs:RotateValveLevel1-v1"
+env_kwargs = { obs_mode = "state", render_mode = "rgb_array", sim_backend = "cpu" }
+max_steps = 150

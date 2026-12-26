@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/goal-runtime-object-move-3"
+description = "Open the top layer of the drawer and put the bowl inside"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_goal", "robustness", "runtime_object_move"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 300
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_goal", variant = "runtime_object_move", task = "open_the_top_drawer_and_put_the_bowl_inside" }
+observe = { cameras = ["agentview", "wrist"] }

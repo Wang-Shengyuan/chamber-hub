@@ -1,0 +1,14 @@
+# Asset setup and PickClutterYCB grading caveat: see README.md.
+# MS_ASSET_DIR=/dev/shm/chamber/maniskill_assets python -m mani_skill.utils.download_asset ycb -y
+[dataset]
+name = "maniskill3"
+version = "1.0"
+description = "Official ManiSkill3 interactive manipulation tasks (44)"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "vulkan"
+max_envs = 8
+vram_per_env_gb = 0.25
+vector_kwargs = { sim_backend = "gpu" }

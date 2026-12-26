@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-cubes-and-blocks-in-bin"
+description = "Put all the cubes and blocks in the bin"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["complex", "procedural", "relational", "sorting", "conjunction"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "CubesAndBlocksInBinTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 3600

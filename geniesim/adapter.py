@@ -1,0 +1,454 @@
+"""Drive the upstream Isaac PiEnv and ADER checker on Kit's main thread."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+SIDES = ("left", "right")
+
+
+def _boot(config_name):
+    root = Path(os.environ["CHAMBER_ASSET_GENIESIM_SOURCE"])
+    assets = Path(os.environ["CHAMBER_ASSET_GENIESIM_ASSETS"])
+    if cache := os.getenv("CHAMBER_ASSET_GENIESIM_KIT_CACHE"):
+        shutil.copytree(
+            cache, "/tmp/kit/cache", ignore=shutil.ignore_patterns("app_instance_lock*")
+        )
+    # The OCI entrypoint normally installs the bind-mounted peers editable.
+    # Their src trees and the asset package are sufficient on a read-only root.
+    sys.path[:0] = [
+        str(assets.parent),
+        *(str(p) for p in (root / "source").glob("*/src")),
+    ]
+    os.environ.update(
+        SIM_REPO_ROOT=str(root),
+        GENIESIM_IN_CONTAINER="1",
+        GENIESIM_ASSETS_PATH=str(assets),
+        GENIESIM_KIT_RUNTIME_DIR="/tmp/kit",
+        GENIESIM_OMNI_DOCUMENTS_DIR="/tmp/documents",
+        GENIESIM_BENCHMARK_OUTPUT_ROOT="/tmp/output",
+        WARP_CACHE_PATH="/tmp/warp",
+        ROS_DISTRO="jazzy",
+        AMENT_PREFIX_PATH="/opt/ros/jazzy",
+        RMW_IMPLEMENTATION="rmw_cyclonedds_cpp",
+        HUB__CACHE__PATH="/tmp/hub",
+        OMNICLIENT_HUB_EXE="",
+        ROS_LOCALHOST_ONLY="1",
+    )
+    from geniesim_benchmark.utils import system_utils
+
+    config = Path(system_utils.config_path()) / f"{config_name}.yaml"
+    argv = sys.argv
+    try:
+        sys.argv = [
+            argv[0],
+            "--config",
+            str(config),
+            "--app.headless=true",
+            "--app.enable_ros=false",
+            "--benchmark.record=false",
+            "--benchmark.pause_physics_during_inference=true",
+            "--benchmark.infer_host=127.0.0.1:0",
+            "--benchmark.output_dir=/tmp/output",
+            "--/renderer/multiGpu/enabled=false",
+            "--/renderer/activeGpu=0",
+        ]
+        from geniesim_benchmark.app import app
+    finally:
+        sys.argv = argv
+    return app
+
+
+def _transform(xyz, wxyz):
+    from scipy.spatial.transform import Rotation
+
+    matrix = np.eye(4)
+    matrix[:3, :3] = Rotation.from_quat(np.roll(wxyz, -1)).as_matrix()
+    matrix[:3, 3] = xyz
+    return matrix
+
+
+def _pose(matrix):
+    from scipy.spatial.transform import Rotation
+
+    quat = Rotation.from_matrix(matrix[:3, :3]).as_quat()
+    return [*matrix[:3, 3].tolist(), *np.roll(quat, 1).tolist()]
+
+
+def _cameras(raw, base, generalization):
+    import cv2
+    from geniesim_benchmark.utils.generalization_utils import (
+        apply_camera_image_augmentation,
+    )
+
+    images, depths, metadata = {}, {}, {}
+    for name, rgb in raw["images"].items():
+        cal = raw["calibration"][name]
+        if not cal["available"] or not cal["rgb_depth_aligned"]:
+            raise RuntimeError(f"Invalid calibration for {name}: {cal.get('reason')}")
+        depth = np.asarray(raw["depth"][name], dtype=np.float32)
+        height, width = depth.shape
+        k = np.array(
+            [[cal["fx"], 0, cal["cx"]], [0, cal["fy"], cal["cy"]], [0, 0, 1.0]]
+        )
+        distortion = np.array(cal["distortion"])
+        if distortion.any():
+            remap = (
+                cv2.fisheye.initUndistortRectifyMap
+                if "fisheye" in cal["model"]
+                else cv2.initUndistortRectifyMap
+            )
+            maps = remap(k, distortion, np.eye(3), k, (width, height), cv2.CV_32FC1)
+            rgb = cv2.remap(rgb, *maps, cv2.INTER_LINEAR)
+            depth = cv2.remap(depth, *maps, cv2.INTER_NEAREST)
+        images[name] = np.ascontiguousarray(rgb[:, :, :3])
+        depths[name] = np.where(np.isfinite(depth) & (depth > 0), depth, np.float32(0))
+        metadata[name] = {
+            "width": width,
+            "height": height,
+            "intrinsics": k.tolist(),
+            "extrinsics": (base @ cal["optical_to_frame"]).tolist(),
+            "convention": "cam_to_world",
+            "axes": "opencv",
+        }
+    if generalization:
+        images = apply_camera_image_augmentation({}, images, generalization)
+    return {"images": images, "depths": depths, "cameras_meta": metadata}
+
+
+class World:
+    fast_exit = True
+
+    def __init__(self, config_name):
+        app = self.app = _boot(config_name)
+        from geniesim_benchmark.benchmark.task_benchmark import TaskBenchmark
+        from geniesim_benchmark.utils import system_utils
+
+        cfg = app.cfg
+        self.world = app.World(
+            stage_units_in_meters=1,
+            physics_dt=1 / cfg.app.physics_step,
+            rendering_dt=1 / cfg.app.rendering_step,
+        )
+        if cfg.app.enable_gpu_dynamics:
+            app.omni.physx.get_physx_interface().overwrite_gpu_setting(1)
+            self.world.get_physics_context().enable_gpu_dynamics(flag=True)
+        self.api = app.APICore(ui_builder=app.UIBuilder(world=self.world), config=cfg)
+        self.api.request_render()
+        self.api._startup_render_held = True
+        self.world.add_physics_callback("on_physics", callback_fn=self.api.physics_step)
+        self.executor = ThreadPoolExecutor(1)
+        self.bench = TaskBenchmark(cfg.benchmark, self.api)
+        self.bench.config_task()
+        self.conf = Path(system_utils.benchmark_conf_path())
+        layouts = self.conf / "llm_task" / cfg.benchmark.sub_task_name
+        self.episodes = [
+            (int(layout.name), index)
+            for layout in sorted(
+                (p for p in layouts.iterdir() if p.name.isdigit()),
+                key=lambda p: int(p.name),
+            )
+            for index in range(len(json.loads((layout / "problems.json").read_text())))
+        ]
+        self.instance = None
+        self._configure()
+
+    def _run(self, fn, *args):
+        # Kit must run on the main thread. The upstream environment posts work to
+        # the physics and render queues from its own serial task thread.
+        def call():
+            self.api.resume_physics()
+            try:
+                return fn(*args)
+            finally:
+                self.api.pause_physics()
+
+        job = self.executor.submit(call)
+        while not job.done():
+            if self.api.fatal_error:
+                raise self.api.fatal_error
+            self.app.step_world(
+                self.world,
+                self.api.frame_render_enabled,
+                self.app.omni.timeline.get_timeline_interface(),
+            )
+            self.api.render_step()
+        return job.result()
+
+    def _load(self, instance):
+        from geniesim_benchmark.plugins.tgs import TaskGenerator
+        from geniesim_benchmark.utils.generalization_utils import update_init_env
+        from geniesim_benchmark.utils.name_utils import robot_type_mapping
+
+        b = self.bench
+        args = b.args
+        path = self.conf / "eval_tasks" / f"{args.task_name}.json"
+        task = b.task_config = json.loads(path.read_text())
+        gen = task.get("generalization", {})
+        task.update(
+            specific_task_name=args.task_name,
+            sub_task_name=args.sub_task_name,
+            language_perturbation=args.language_perturbation
+            or gen.get("instruction", {}).get("enable", False),
+            language_perturbation_config=args.language_perturbation_config,
+        )
+        self.api.sub_task_name = args.sub_task_name
+        np.random.seed(args.seed)
+        generator = TaskGenerator(task)
+        folder = tempfile.mkdtemp()
+        generator.generate_tasks(
+            save_path=folder, task_name=task["task"], gen_config=gen
+        )
+        task["robot"]["robot_init_pose"].update(generator.robot_init_pose)
+        task["robot_cfg"] = robot_type_mapping(Path(task["robot"]["robot_cfg"]).stem)
+        b.data_courier.set_robot_cfg(task["robot_cfg"])
+        task["scene"]["scene_instance_id"] = instance
+        file = min(Path(folder).glob("*.json"))
+        b.create_env(str(file), instance)
+        # The first RTX pipeline compile on a new GPU can exceed the default
+        # render-queue deadline before this call even begins.
+        self.api.run_on_render_loop(self.api._collect_init_physics, timeout=600)
+        np.random.seed(args.seed + instance * 1000)
+        update_init_env(b.env, task, json.loads(file.read_text()))
+        b.env.apply_generalization(self.api, task)
+        self.instance = instance
+
+    def reset(self, seed, options=None):
+        return self._run(self._reset, *self.episodes[seed % len(self.episodes)])
+
+    def _reset(self, instance, index):
+        from geniesim_benchmark.benchmark.task_benchmark import get_hook_callbacks
+        from geniesim_benchmark.plugins.output_system import TaskEvaluation
+        from geniesim_benchmark.utils.generalization_utils import (
+            apply_hdr_texture_generalization,
+        )
+
+        if instance != self.instance:
+            self._load(instance)
+        b = self.bench
+        env = b.env
+        np.random.seed(b.args.seed + instance)
+        hdr = b.task_config.get("generalization", {}).get("hdr_texture", {})
+        if hdr.get("resample_per_episode"):
+            apply_hdr_texture_generalization(
+                self.api,
+                b.task_config,
+                seed=b.args.seed + instance * 1000,
+                episode_id=index,
+            )
+        env.current_step = 0
+        env.policy_dispatch_count = 0
+        env.set_current_task(index)
+        env.set_depth_status(True)
+        env.set_infer_status(True)
+        self.evaluation = TaskEvaluation(
+            task_name=b.args.task_name,
+            sub_task_name=b.args.sub_task_name,
+            score_layout_name=getattr(env.task, "score_layout_name", None),
+        )
+        self.evaluation.start_policy_statistics(env)
+        raw = env.reset()
+        start, self.callbacks, _, _ = get_hook_callbacks(None)
+        for callback in start:
+            callback(env, None)
+        env.do_eval_action()
+        self.verdict = {"success": False, "raw_score": 0.0, "reward": 0.0}
+        self.finished = False
+        return self._observe(raw)
+
+    def _configure(self):
+        from geniesim_benchmark.utils.name_utils import (
+            ROBOT_CONFIGS,
+            robot_type_mapping,
+        )
+
+        path = self.conf / "eval_tasks" / f"{self.bench.args.task_name}.json"
+        robot = json.loads(path.read_text())["robot"]
+        model = robot_type_mapping(Path(robot["robot_cfg"]).stem)
+        cfg = ROBOT_CONFIGS[model]
+        self.fields = []
+        arms = {}
+        for index, side in enumerate(SIDES):
+            n = len(cfg[f"{side}_arm_joints"])
+            g = len(cfg["gripper_joints"]) // 2
+            opened = cfg["init_gripper_open"][index] * cfg.get("gripper_scale", 1.0)
+            closed = 0.0
+            if model == "G2_crsB_90d":
+                opened, closed = 0.0, -0.9
+            gripper = {"dof": g}
+            if g == 1:
+                gripper.update(open=opened, close=closed)
+            else:
+                # Wuji uses direct radians, four joints per finger. Keep spread fixed.
+                gripper.update(
+                    open=cfg["init_gripper_open"][index * g : (index + 1) * g],
+                    close=[0.0 if i % 4 == 1 else 1.0 for i in range(g)],
+                )
+            arms[side] = {
+                "dof": n,
+                "gripper": gripper,
+                "tcp_frame": "ee",
+                "tcp_offset": [0, 0, 0],
+            }
+            self.fields.append(
+                {"name": f"{side}_arm", "size": n, "low": -np.pi, "high": np.pi}
+            )
+            bounds = sorted((opened, closed)) if g == 1 else [-np.pi, np.pi]
+            self.fields.append(
+                {
+                    "name": f"{side}_gripper",
+                    "size": g,
+                    "low": bounds[0],
+                    "high": bounds[1],
+                }
+            )
+        for key in ("waist", "head"):
+            if joints := cfg[f"{key}_joints"]:
+                self.fields.append(
+                    {"name": key, "size": len(joints), "low": -np.pi, "high": np.pi}
+                )
+        if robot.get("free_base"):
+            self.fields.append(
+                {
+                    "name": "chassis",
+                    "neutral": 0.0,
+                    "size": 3,
+                    "mode": "delta",
+                    "unit": "m,m,rad",
+                    "low": -np.pi,
+                    "high": np.pi,
+                }
+            )
+        self.spec = {
+            "dim": sum(f["size"] for f in self.fields),
+            "low": -4.0,
+            "high": 4.0,
+            "control_mode": "joint_abs",
+            "scale": 1.0,
+            "frame": "joint",
+            "rotation_rep": "joint_angles",
+            "fields": [{"unit": "rad", "mode": "absolute", **f} for f in self.fields],
+            "robot_spec": {"arms": arms, "model": model},
+            "observation_spec": {
+                "cameras": ["head", "left_hand", "right_hand"],
+                "proprio_fields": self.fields,
+                "has_depth": True,
+            },
+        }
+
+    def action_space_info(self):
+        return self.spec
+
+    def _observe(self, raw):
+        env = self.bench.env
+        base = _transform(*self.api._get_link_world_pose("base_link"))
+        env.cfg["label_state"](raw, env.cfg)
+        states = raw["states"]
+        arms = {}
+        for side in SIDES:
+            ee = raw["eef"][side]
+            pose = base @ raw["arm_base_transform"] @ _transform(ee[:3], ee[3:7])
+            grip = states[f"{side}_gripper"]
+            arms[side] = {
+                "joint_positions": states[f"{side}_arm"],
+                "gripper_position": grip[0] if len(grip) == 1 else grip,
+                "ee_pose": _pose(pose),
+            }
+        return dict(
+            instruction=env.task.get_instruction()[0],
+            proprio=[float(x) for f in self.fields for x in states[f["name"]]],
+            robot_state={"frame": "world", "base_pose": _pose(base), "arms": arms},
+            **_cameras(raw, base, env.get_camera_gen_config()),
+        )
+
+    def _score(self):
+        env = self.bench.env
+        self.evaluation.update_policy_statistics(env)
+        self.evaluation.update_progress(env.task.task_progress)
+        self.evaluation.summarize_scores()
+        scores = self.evaluation.result["scores"]
+        progress = float(np.mean([s["score"] for s in scores["STEPS"]]))
+        success = bool(scores["E2E"])
+        self.verdict = {
+            "success": success,
+            "raw_score": progress,
+            "reward": 1.0 if success else progress,
+        }
+
+    def step(self, action, render=True):
+        return self._run(self._chunk, [action], render, False)
+
+    def step_chunk(self, actions, stop_on_success=False):
+        return self._run(self._chunk, actions, True, stop_on_success)
+
+    def _chunk(self, actions, render, stop_on_success):
+        # One submitted policy chunk is one dispatch for the upstream budget
+        # monitor. Replay rows share the same mobile-base anchor.
+        env = self.bench.env
+        env.policy_dispatch_count += 1
+        for i, action in enumerate(actions, 1):
+            env.set_policy_step_info(chunk_started=i == 1, chunk_len=len(actions))
+            obs, reward, done, truncated, info = self._step(
+                action, render and i == len(actions)
+            )
+            if done or (stop_on_success and info["success"]):
+                if not obs:
+                    env.set_depth_status(True)
+                    env.set_infer_status(True)
+                    obs = self._observe(env.get_observation())
+                break
+        info["applied_steps"] = i
+        return obs, reward, done, truncated, info
+
+    def _step(self, action, render):
+        env = self.bench.env
+        parts = {}
+        offset = 0
+        for field in self.fields:
+            end = offset + field["size"]
+            parts[field["name"]] = list(action[offset:end])
+            offset = end
+        parts["arm"] = parts.pop("left_arm") + parts.pop("right_arm")
+        grip = parts.pop("left_gripper") + parts.pop("right_gripper")
+        parts["gripper"] = env.cfg["process_gripper_action"](grip, env.cfg)
+        for callback in self.callbacks:
+            callback(env, parts)
+        env.set_infer_status(render)
+        env.set_depth_status(render)
+        env.settle_due = render
+        raw, done, update, _ = env.step(parts)
+        if done or update:
+            self._score()
+        self.finished = done
+        obs = self._observe(raw) if render else {}
+        return (
+            obs,
+            self.verdict["reward"],
+            done,
+            False,
+            {"success": self.verdict["success"]},
+        )
+
+    def _finish(self):
+        self.bench.env.finish_on_current_frame()
+        self._score()
+        self.finished = True
+
+    def grade(self):
+        if not self.finished:
+            self._run(self._finish)
+        return dict(self.verdict)
+
+    def close(self):
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        self.app.simulation_app.close()
+
+
+def make_world(config_name):
+    return World(config_name)

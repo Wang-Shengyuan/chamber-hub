@@ -1,0 +1,1 @@
+Find one cylindrical parcel and the rectangular parcel labelled 3 from the drawers, place only these two parcels securely in the conveyor tray, and let the conveyor carry them out to the dispatch area without losing any parcels.

@@ -1,0 +1,1 @@
+Bring the instrument tray together with the forceps, scoopula and weighing boat inside it from the laboratory to the treatment room. Place the loaded tray on the clinician desk beside the examination bed.

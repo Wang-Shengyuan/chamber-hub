@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-stop-leak-single-dex"
+description = "Protect both packages from water damage and shut off the faucet, with the brown carton on the ivory pad and the pale flat parcel on the blue pad."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "D-LEAK-02-DEX", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 2200

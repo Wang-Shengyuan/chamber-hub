@@ -1,0 +1,1 @@
+Use the set square to push the three blocks into a straight, aligned row, then reset the robot arm.

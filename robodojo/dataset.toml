@@ -1,0 +1,29 @@
+[dataset]
+name = "robodojo"
+version = "1.0"
+description = "Official RoboDojo Isaac Sim manipulation tasks (54)"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "kit"
+# RL uses native tiled cameras. Evaluation runs one environment per worker.
+max_envs = 8
+vram_per_env_gb = 1.0
+render_pace_ms = 105.0
+cpu_threads = 16
+startup_timeout_s = 600
+reset_timeout_s = 600
+required_env = ["ROBODOJO_ROOT"]
+
+[runtime.isolation]
+# The upstream reloader clears "Room" but spawns into "Rooms".
+reset_subtrees = ["Rooms"]
+spacing_m = 12.0
+
+# Official process/milestone credit divided by 100. Completion always pays 1.
+[defaults.chamber.reward_spec]
+raw_min = 0
+raw_max = 100
+normalized = true
+binary_success = true

@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-cooking-pick-pasta-tool"
+description = "Move the pink tool from this utensil container to the other utensil holder"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["simple", "relational", "visual", "spatial", "vague", "color"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "CookingPickPastaToolTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 900

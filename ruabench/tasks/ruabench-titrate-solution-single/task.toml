@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-titrate-solution-single"
+description = "Add titrant gradually, close the stopcock, and allow the liquid in the beaker beneath the burette to become uniformly green."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "L-TITRATE-01", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 4800

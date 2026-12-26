@@ -1,0 +1,1 @@
+Cover the blocks from left to right, remember their colors, then uncover them in the order: red, green, and blue.

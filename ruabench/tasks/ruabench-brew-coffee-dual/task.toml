@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-brew-coffee-dual"
+description = "Rinse the seated filter with 30 g of water, lift the filter clear to drain the rinse water into the waste cup and reseat both on the scale, add 20 g of grounds and return the dosing cup, pour water to 100 g, 200 g, and 300 g across three stages with upright pauses and full drawdown, place the used filter in the left tray, and return the kettle to its coaster."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "B-COFFEE-01", mode = "offline" }
+observe = { cameras = ["external", "wrist_left", "wrist_right"] }
+max_steps = 6000

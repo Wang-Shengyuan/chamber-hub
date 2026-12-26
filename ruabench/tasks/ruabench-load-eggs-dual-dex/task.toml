@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-load-eggs-dual-dex"
+description = "Load every plain egg into a cup of the moving carton and place every red-stickered egg into the gray reject box, leaving all eggs released."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "DX-EGG-01", mode = "offline" }
+observe = { cameras = ["external", "wrist_left", "wrist_right"] }
+max_steps = 4800

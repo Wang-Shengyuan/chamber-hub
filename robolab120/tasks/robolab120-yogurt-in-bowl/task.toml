@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-yogurt-in-bowl"
+description = "Put the small red yogurt in the red bowl"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["simple", "visual", "color", "size"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "YogurtInBowlTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 600

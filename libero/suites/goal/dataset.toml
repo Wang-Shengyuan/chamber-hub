@@ -1,0 +1,6 @@
+[dataset]
+name = "libero-goal"
+version = "1.0"
+description = "Official LIBERO interactive tasks (10)"
+kind = "world"
+tasks = ["tasks/*"]

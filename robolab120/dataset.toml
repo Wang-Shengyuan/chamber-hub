@@ -1,0 +1,16 @@
+[dataset]
+name = "robolab120"
+version = "0.3.3"
+description = "RoboLab-120 tabletop manipulation with DROID and native predicate grading"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "kit"
+startup_timeout_s = 900
+reset_timeout_s = 600
+required_env = ["ROBOLAB_ROOT"]
+
+[defaults.chamber]
+episode_space = { kind = "finite", count = 1 }
+reward_spec = { raw_min = 0, raw_max = 1, normalized = true, binary_success = true }

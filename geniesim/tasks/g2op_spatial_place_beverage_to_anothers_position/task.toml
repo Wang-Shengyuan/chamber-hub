@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2op_spatial_place_beverage_to_anothers_position"
+description = "place beverage to anothers position"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 30 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "g2op_spatial_place_beverage_to_anothers_position" }

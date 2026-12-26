@@ -1,0 +1,12 @@
+[dataset]
+name = "libero-plus"
+version = "1.0"
+description = "LIBERO-Plus robustness evaluation (4 suites, 7 axes, 10,030 variants)"
+kind = "world"
+tasks = ["tasks/*/*"]
+
+[runtime]
+graphics = "egl"
+
+[runtime.prepend_path]
+LD_LIBRARY_PATH = ["$MAGICK_LIB_DIR"]

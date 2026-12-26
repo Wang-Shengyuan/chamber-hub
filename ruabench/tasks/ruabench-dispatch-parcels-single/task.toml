@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-dispatch-parcels-single"
+description = "Find one cylindrical parcel and the rectangular parcel labelled 3 from the drawers, place only these two parcels securely in the conveyor tray, and let the conveyor carry them out to the dispatch area without losing any parcels."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "DRAWER-DISPATCH-01", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 4800

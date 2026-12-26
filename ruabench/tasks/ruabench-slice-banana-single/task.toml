@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-slice-banana-single"
+description = "Take the banana bowl off the conveyor and place it securely on the worktable, halve the banana on the cutting board, return the knife to its cradle, and return both halves in the original bowl to the conveyor."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "W-U01", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 2400

@@ -1,0 +1,1 @@
+Arrange the numbers from left to right to form the largest possible number, and place them on the pad.

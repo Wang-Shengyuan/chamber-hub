@@ -1,0 +1,13 @@
+[dataset]
+name = "robotwin"
+version = "2.0"
+description = "RoboTwin 2.0 interactive bimanual manipulation (50 tasks)"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "vulkan"
+
+[runtime.prepend_path]
+PYTHONPATH = ["$ROBOTWIN_RUNTIME/site"]
+LD_LIBRARY_PATH = ["$ROBOTWIN_RUNTIME/oidn-2.3.3.x86_64.linux/lib", "$ROBOTWIN_RUNTIME/site/sapien.libs"]

@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-spatial-background"
+description = "LIBERO-Plus spatial / Background Textures"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_spatial", "background"]
+episode_space = { kind = "finite", count = 258 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_spatial", axis = "background" }
+observe = { cameras = ["agentview", "wrist"] }

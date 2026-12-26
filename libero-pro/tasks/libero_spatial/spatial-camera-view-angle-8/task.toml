@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-pro/spatial-camera-view-angle-8"
+description = "Pick the akita black bowl next to the plate and place it on the plate"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_spatial", "robustness", "camera_view_angle"]
+resources = { gpus = 1, vram_gb = 2.0 }
+episode_space = { kind = "finite", count = 50 }
+
+[metadata.chamber.world]
+max_steps = 220
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_spatial", variant = "camera_view_angle", task = "pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate" }
+observe = { cameras = ["agentview", "wrist"] }

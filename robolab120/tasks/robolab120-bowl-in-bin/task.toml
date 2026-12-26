@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "robolab120/robolab120-bowl-in-bin"
+description = "put the bowl in the grey bin"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["simple"]
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "BowlInBinTask" }
+observe = { cameras = ["over_shoulder_left_camera", "wrist_cam"] }
+max_steps = 900

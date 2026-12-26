@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-10-camera"
+description = "LIBERO-Plus 10 / Camera Viewpoints"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "camera"]
+episode_space = { kind = "finite", count = 419 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", axis = "camera" }
+observe = { cameras = ["agentview", "wrist"] }

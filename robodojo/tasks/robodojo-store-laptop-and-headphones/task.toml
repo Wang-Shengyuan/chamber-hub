@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "robodojo/robodojo-store-laptop-and-headphones"
+description = "Hang the headphones on the headphone stand, close the laptop, then place it into the vertical laptop stand."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+episode_space = { kind = "finite", count = 55 }
+resources = { gpus = 1, vram_gb = 12.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robodojo:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_name = "store_laptop_and_headphones" }
+observe = { cameras = ["cam_head", "cam_left_wrist", "cam_right_wrist"] }
+max_steps = 800

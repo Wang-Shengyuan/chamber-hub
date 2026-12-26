@@ -1,0 +1,486 @@
+"""One headless RoboDojo EvalEnv per Chamber worker (main thread)."""
+
+import os
+import sys
+import tempfile
+from contextlib import ExitStack
+from copy import deepcopy
+from functools import lru_cache, wraps
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+KEYS = (
+    "left_arm_joint_state",
+    "left_ee_joint_state",
+    "right_arm_joint_state",
+    "right_ee_joint_state",
+)
+
+
+@lru_cache(maxsize=1)
+def _app(cache_root=None):
+    from env.camera_manager.capture.render_sync import zero_delay_kit_args
+    from isaaclab.app import AppLauncher
+
+    gpu = os.environ.get("CHAMBER_GPU_INDEX", "0").split(",")[0]
+    args = os.environ.get("ROBODOJO_KIT_ARGS", "")
+    if cache_root and "--portable-root" in args:
+        raise ValueError(
+            "isolated shader cache conflicts with an explicit portable root"
+        )
+    if "--portable-root" not in args:
+        args += f" --portable-root {cache_root or Path.cwd() / 'kit'}"
+    if extensions := os.environ.get("ROBODOJO_EXTS"):
+        args += f" --ext-folder {extensions}"
+    if "--/renderer/activeGpu=" not in args:
+        args += f" --/renderer/activeGpu={gpu}"
+    args += " --/app/extensions/registryEnabled=0"
+    flags = (
+        "--enable isaacsim.replicator.behavior --enable isaacsim.sensors.camera "
+        + zero_delay_kit_args()
+        + " "
+        + args
+    )
+    # Keep Chamber's --config out of Kit. Chamber already redirects fd 1 to stderr.
+    with patch.object(sys, "argv", sys.argv[:1]):
+        return AppLauncher(
+            headless=True,
+            enable_cameras=True,
+            multi_gpu=False,
+            device="cuda:0",
+            kit_args=flags,
+        ).app
+
+
+class _LocalPolicy:
+    """Chamber supplies actions directly. EvalEnv calls the policy on reset."""
+
+    def __init__(self, **kwargs):
+        pass
+
+    def call(self, func_name):
+        if func_name != "reset":
+            raise ValueError(func_name)
+
+
+def _recording(cfg, record_video):
+    # Different EvalEnv releases expose different optional recorder switches.
+    # Do not touch the observation capture frequency or annotators.
+    for name in ("record_video", "save_video", "eval_video_log", "debug_video"):
+        if isinstance(cfg.get(name), bool):
+            cfg[name] = record_video
+
+
+def _environment(root, task_name, app, num_envs, *, record_video=False):
+    from omegaconf import OmegaConf
+    from src.eval_client import eval_env
+    from task.RoboDojo.task_registry import task_config_path
+    from utils.load_file import load_yaml
+    from utils.pipeline_utils import process_config, process_randomization
+
+    base = root / "env_cfg"
+    cfg = load_yaml(base / "arx_x5.yml")
+    _recording(cfg, record_video)
+    cfg.update(
+        task_name=task_name,
+        num_envs=num_envs,
+        device_id=0,
+        eval_batch=num_envs > 1,
+        policy_name="chamber",
+        seed=0,
+    )
+    parts = {k: load_yaml(base / k / f"{v}.yml") for k, v in cfg["config"].items()}
+    task = task_config_path(root / "task/RoboDojo/config", task_name)
+    config = OmegaConf.create(
+        dict(
+            **parts,
+            task_env=load_yaml(task),
+            eval_cfg=cfg,
+            deploy_cfg={"port": 1, "policy_name": "chamber"},
+        )
+    )
+    config.sim.scene.num_envs = num_envs
+    config, count = process_config(process_randomization(config), task_name)
+    config.eval_cfg.eval_num = count
+    config.camera.default_frequency = cfg["observation"]["collect_freq"]
+    # Tiled RGB-D readback scales with lane count. Interactive workers
+    # have one lane. Keep the batched RL render products RGB-only.
+    if num_envs == 1:
+        config.eval_cfg.observation.vision.depth = True
+        for camera in config.camera.annotator.values():
+            camera.depth_capture = {"type": "distance_to_image_plane", "device": "cpu"}
+    config.sim.seed = [0] * num_envs
+    with patch.object(eval_env, "WsModelClient", _LocalPolicy):
+        env = eval_env.create_eval_env(config, app)
+    # Chamber consumes the RGB buffers directly, without EvalEnv's mp4 recorder.
+    if not record_video:
+        env._stream_vision = lambda env_idx, frame: None
+    # Upstream TiledCaptureManager.reset() re-appends new tiled CameraViews on every
+    # soft reset without destroying prior render products; initialize cameras only once.
+    env.capture_manager.init_cameras = lru_cache(maxsize=1)(
+        env.capture_manager.init_cameras
+    )
+    return env
+
+
+def _cache_reward_reads(env):
+    """Share reads across reward passes, invalidating before every tick and reset."""
+    from env.scene_manager.objects.articulation import ArticulationObject
+
+    layout = env.scene_manager.layout_manager
+    lookups = []
+
+    def cached(query):
+        lookup = lru_cache(maxsize=None)(query)
+        lookups.append(lookup)
+
+        @wraps(query)
+        def read(*args, **kwargs):
+            # Predicates can transform returned coordinates in place.
+            return deepcopy(lookup(*args, **kwargs))
+
+        return read
+
+    pose = cached(layout.get_instance_pose)
+    joints = cached(ArticulationObject.get_joint_positions)
+
+    def advance(step):
+        @wraps(step)
+        def run(*args, **kwargs):
+            for lookup in lookups:
+                lookup.cache_clear()
+            return step(*args, **kwargs)
+
+        return run
+
+    def scoped(evaluate):
+        @wraps(evaluate)
+        def run(*args, **kwargs):
+            with (
+                patch.object(layout, "get_instance_pose", pose),
+                patch.object(ArticulationObject, "get_joint_positions", joints),
+            ):
+                return evaluate(*args, **kwargs)
+
+        return run
+
+    env.sim_step = advance(env.sim_step)
+    env.reset = advance(env.reset)
+    manager = env.reward_manager
+    manager.step = scoped(manager.step)
+    manager.get_reward = scoped(manager.get_reward)
+
+
+def _snapshot(vision, rig, lane, origin):
+    images, depths, metadata = {}, {}, {}
+    for i, name in enumerate(rig.camera_names[lane]):
+        frame = vision[name]
+        images[name] = frame["color"][..., :3].copy()
+        h, w = images[name].shape[:2]
+        if "depth" in frame:
+            z = np.asarray(frame["depth"], dtype=np.float32).reshape(h, w)
+            depths[name] = np.nan_to_num(z, posinf=0, neginf=0).clip(0, 10)
+        # All X5 pinhole prim offsets are identity. The rig returns USD axes.
+        pose = rig.get_camera_extrinsics(i, lane).copy()
+        pose[:3, 1:3] *= -1
+        pose[:3, 3] -= origin
+        metadata[name] = {
+            "width": w,
+            "height": h,
+            "intrinsics": rig.get_camera_intrinsics(i, lane).tolist(),
+            "extrinsics": pose.tolist(),
+            "convention": "cam_to_world",
+            "axes": "opencv",
+        }
+    return {"images": images, "depths": depths, "cameras_meta": metadata}
+
+
+class RoboDojoWorld:
+    fast_exit = True
+
+    def __init__(
+        self, task_name, num_envs=1, *, isolate_shader_cache=False, record_video=False
+    ):
+        root = Path(os.environ["ROBODOJO_ROOT"]).resolve()
+        self.task_name = task_name
+        self.layout_dir = root / "Assets/Eval_Layout/RoboDojo/arx_x5/0"
+        # EvalEnv builds its recorder and resume paths relative to cwd.
+        # This process owns one world for its whole lifetime.
+        scratch = os.getenv("CHAMBER_WORKER_SCRATCH") or tempfile.mkdtemp(
+            prefix="robodojo-"
+        )
+        os.chdir(scratch)
+        os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
+        os.environ.setdefault("ACCEPT_EULA", "Y")
+        os.environ.setdefault("PXR_WORK_THREAD_LIMIT", "8")
+        sys.dont_write_bytecode = True
+        sys.path[:0] = [str(root), str(root / "XPolicyLab")]
+        with ExitStack() as resources, ExitStack() as cache:
+            cache_root = None
+            if isolate_shader_cache:
+                from chamber.engines.isaacsim.kit import worker_shader_cache
+
+                cache_root = cache.enter_context(
+                    worker_shader_cache(
+                        seed_root=os.getenv("ROBODOJO_SHADER_SEED") or None,
+                        key=os.getenv("ROBODOJO_SHADER_KEY"),
+                    )
+                )
+            self.app = _app(cache_root)
+            # Kit may exit the process inside close. Unwind env and cache first.
+            resources.callback(self.app.close, skip_cleanup=True)
+            resources.callback(_app.cache_clear)
+            resources.enter_context(cache.pop_all())
+            self.num_envs = num_envs
+            self.env = _environment(
+                root, task_name, self.app, num_envs, record_video=record_video
+            )
+            resources.callback(self.env.close)
+            _cache_reward_reads(self.env)
+            self._resources = resources.pop_all()
+        self.pace = lambda: None
+
+    def set_render_pacer(self, pace):
+        self.pace = pace
+
+    def reset(self, seed=0, options=None):
+        return self.reset_batch([seed], options)[0]
+
+    def reset_batch(self, seeds, options=None):
+        env = self.env
+        if len(seeds) != self.num_envs:
+            raise ValueError("expected one seed per lane")
+        count = len(env.seed_manager.seed_list)
+        if not count:
+            raise RuntimeError(
+                f"No evaluation layouts for {self.task_name} in {self.layout_dir}"
+            )
+        layouts = [int(seed) % count for seed in seeds]
+        env.reset(seed=layouts, options=options)
+        env.run_reward()
+        if hasattr(env, "get_score"):
+            env.get_score()
+        if getattr(env, "interact", False) and hasattr(env, "query_support_arm_traj"):
+            for i in range(self.num_envs):
+                env.query_support_arm_traj(env_idx=i)
+        return [
+            dict(obs, info={"seed": seeds[i], "layout": layouts[i]})
+            for i, obs in enumerate(self._observe())
+        ]
+
+    def _observe(self, render=True):
+        manager = self.env.obs_manager
+        lanes = list(range(self.num_envs))
+        if render:
+            self.pace()
+            manager.render_for_capture()
+            batch = manager.get_obs(env_idx_list=lanes)
+            origins = manager.robot_manager.scene.env_origins.cpu().numpy()
+        else:
+            with patch.object(manager, "capture_manager", None):
+                batch = manager.get_obs(env_idx_list=lanes)
+        result = []
+        for i in range(self.num_envs):
+            raw = batch[i]
+            joints = np.concatenate([np.ravel(raw["state"][k]) for k in KEYS])
+            # get_real_endpose already subtracts the lane origin (wxyz).
+            arms = {
+                side: {
+                    "joint_positions": joints[start : start + 6].tolist(),
+                    "gripper_position": float(joints[start + 6]),
+                    "ee_pose": np.asarray(raw["state"][side + "_ee_pose"]).tolist(),
+                }
+                for side, start in (("left", 0), ("right", 7))
+            }
+            result.append(
+                dict(
+                    **(
+                        _snapshot(raw["vision"], manager.camera_manager, i, origins[i])
+                        if render
+                        else {}
+                    ),
+                    robot_state={"frame": "world", "arms": arms},
+                    proprio=joints.tolist(),
+                    instruction=raw["instruction"],
+                )
+            )
+        self.observations = result if render else None
+        return result
+
+    def render_snapshot(self):
+        if self.observations is None:
+            self._observe()
+        return self.observations[0].copy()
+
+    def render(self):
+        return self.render_batch()[0]
+
+    def render_batch(self):
+        if self.observations is None:
+            self._observe()
+        return [obs["images"] for obs in self.observations]
+
+    def step(self, action, render=True):
+        return self.step_batch([action], render=render)[0]
+
+    def step_batch(self, actions, render=True):
+        if len(actions) != self.num_envs:
+            raise ValueError("expected one action per lane")
+        env = self.env
+        active, controls = [], []
+        for i, action in enumerate(actions):
+            if action is None:
+                continue  # The controller keeps its previous target.
+            targets = np.asarray(action, dtype=float)
+            if targets.shape != (14,) or not np.isfinite(targets).all():
+                raise ValueError("Expected 14 finite joint and gripper targets")
+            active.append(i)
+            controls.append(dict(zip(KEYS, np.split(targets, [6, 7, 13]), strict=True)))
+        if active:
+            env.take_action_batch(controls, env_idx_list=active)
+        if env.unstable_envs.intersection(active):
+            raise RuntimeError("Unstable RoboDojo layout")
+        self.observations = None
+        ended = any(
+            env.end_flag[i] or env.take_action_cnt[i] >= env.step_lim for i in active
+        )
+        obs = (
+            self._observe(render)
+            if render or ended or self.num_envs == 1
+            else [{} for _ in actions]
+        )
+        results = []
+        for i in range(self.num_envs):
+            done = bool(env.end_flag[i])
+            success = done and bool(env.success[i])
+            timeout = not success and env.take_action_cnt[i] >= env.step_lim
+            results.append(
+                (
+                    obs[i],
+                    float(success),
+                    done and not timeout,
+                    timeout,
+                    {"success": success},
+                )
+            )
+        return results
+
+    def grade(self):
+        return self.verify_batch()[0]
+
+    def verify_lanes(self, indices):
+        # The official final checks pop milestones. Exclude live siblings from
+        # those checks while snapshotting lanes about to retire.
+        parser = self.env.reward_manager.func_parser
+        viable = parser._check_env_success
+        with patch.object(
+            parser, "_check_env_success", lambda i: i in indices and viable(i)
+        ):
+            return self.verify_batch()
+
+    def verify_batch(self):
+        env = self.env
+        rewards = env.reward_manager.get_reward(final_check=True)
+        scores = (
+            env.reward_manager.get_score(rewards) if hasattr(env, "get_score") else None
+        )
+        grades = []
+        for i in range(len(rewards)):
+            success = bool(rewards[i] > 0.999 and env.success[i])
+            score = float(scores[i]) if scores is not None else 100.0 * success
+            grades.append(
+                {
+                    "success": success,
+                    "reward": 1.0 if success else float(np.clip(score / 100, 0, 1)),
+                    "raw_score": score,
+                    "steps": env.take_action_cnt[i],
+                }
+            )
+        return grades
+
+    def action_space_info(self):
+        fields = []
+        for side in ("left", "right"):
+            fields.extend(
+                [
+                    {
+                        "name": f"{side}_arm",
+                        "size": 6,
+                        "unit": "rad",
+                        "mode": "absolute",
+                        "low": -np.pi,
+                        "high": np.pi,
+                        "description": "Joint targets 1–6",
+                    },
+                    {
+                        "name": f"{side}_gripper",
+                        "size": 1,
+                        "unit": "normalized",
+                        "mode": "absolute",
+                        "low": 0.0,
+                        "high": 1.0,
+                        "description": "Opening (0 closed, 1 open)",
+                    },
+                ]
+            )
+        return {
+            "dim": 14,
+            "low": -np.pi,
+            "high": np.pi,
+            "fields": fields,
+            "control_mode": "joint_abs",
+            "scale": 1.0,
+            "frame": "joint",
+            "rotation_rep": "joint_angles",
+            "description": "Left then right, each arm followed by its gripper",
+            "robot_spec": {
+                "arms": {
+                    side: {
+                        "dof": 6,
+                        "gripper": {"open": 1, "close": 0},
+                        "tcp_frame": "ee",
+                        "tcp_offset": [0, 0, 0],
+                    }
+                    for side in ("left", "right")
+                }
+            },
+            "observation_spec": {
+                "cameras": ["cam_head", "cam_left_wrist", "cam_right_wrist"],
+                "has_depth": getattr(self, "num_envs", 1) == 1,
+                "proprio_fields": fields,
+            },
+        }
+
+    def close(self):
+        self._resources.close()
+
+
+def make_world(
+    task_name: str,
+    num_envs=1,
+    isolation=None,
+    *,
+    isolate_shader_cache=False,
+    record_video=False,
+):
+    world = RoboDojoWorld(
+        task_name,
+        num_envs,
+        isolate_shader_cache=isolate_shader_cache,
+        record_video=record_video,
+    )
+    if isolation is not None:
+        try:
+            env, scene = world.env, world.env.scene_manager
+            scene.reload_env_scene = isolation.isaac_lane_reset(
+                scene.reload_env_scene,
+                lambda i: env.env_seeds[i],
+                scene.env_roots,
+                env.interactiveSceneCfg,
+            )
+        except BaseException:
+            world.close()
+            raise
+    return world

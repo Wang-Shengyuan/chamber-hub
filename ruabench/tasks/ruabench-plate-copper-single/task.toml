@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-plate-copper-single"
+description = "Let enough copper deposit, then open the knife switch and leave it open."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "R-ELECTRORECOVERY-01", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 8400

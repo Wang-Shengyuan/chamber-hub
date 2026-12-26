@@ -1,0 +1,1 @@
+Wait for the opponent to discard a tile, then declare a kong with the matching tiles.

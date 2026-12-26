@@ -1,0 +1,14 @@
+[dataset]
+name = "robowild"
+version = "1.0"
+description = "Official RoboWild tasks across 38 scenes and four robot embodiments (341)"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "kit"
+max_envs = 8
+vram_per_env_gb = 1.0
+startup_timeout_s = 600
+reset_timeout_s = 600
+required_env = ["ASSETS_DIR", "ISAACLAB_PATH"]

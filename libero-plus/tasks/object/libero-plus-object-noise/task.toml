@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-object-noise"
+description = "LIBERO-Plus object / Sensor Noise"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_object", "noise"]
+episode_space = { kind = "finite", count = 422 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_object", axis = "noise" }
+observe = { cameras = ["agentview", "wrist"] }

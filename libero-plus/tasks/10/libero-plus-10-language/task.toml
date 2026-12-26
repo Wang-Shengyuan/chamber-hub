@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "libero-plus/libero-plus-10-language"
+description = "LIBERO-Plus 10 / Language Instructions"
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["libero_10", "language"]
+episode_space = { kind = "finite", count = 383 }
+resources = { gpus = 1, vram_gb = 2.0 }
+
+[metadata.chamber.world]
+adapter = "../../../adapter.py:make_world"
+adapter_kwargs = { suite = "libero_10", axis = "language" }
+observe = { cameras = ["agentview", "wrist"] }

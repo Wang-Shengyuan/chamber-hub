@@ -1,0 +1,11 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2op_robust_instructgen_pick_billiards_color"
+description = "instructgen pick billiards color"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 100 }
+
+[metadata.chamber.world]
+adapter_kwargs = { config_name = "g2op_robust_instructgen_pick_billiards_color" }

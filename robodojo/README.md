@@ -1,0 +1,177 @@
+# RoboDojo
+
+All 54 interactive simulation tasks in [RoboDojo 2424484](https://github.com/RoboDojo-Benchmark/RoboDojo/tree/242448432b07447a64766ba329416149f630c900) use one [native adapter](adapter.py).
+The inventory pairs tracked task classes with YAML configs and preserves each
+class's step limit. It includes 42 base tasks and all 12 randomized variants.
+The local `xjb_*` composites are outside the official benchmark. There are no
+real-only entries in this registry. The `teleop` config flag selects simulation
+settings. No offline demonstrations or policy checkpoints are required.
+
+## Local run
+
+Use a Linux NVIDIA host with Vulkan, Chamber Framework 0.1.0 in the host
+environment, and a separate Python 3.11 RoboDojo environment with Isaac Sim
+5.1, Isaac Lab 2.3.2, cuRobo and the XPolicyLab client. Initialize upstream
+submodules and follow the upstream installation instructions. Set
+`ROBODOJO_ROOT` to the source checkout with the official simulator assets
+under `Assets/` (asset revision `a61fe1e5e5103e5e7731ab9115ca410ffed0749d`).
+Include the support robot motions in `Assets/Traj` for the three interactive
+Franka scenes. The evaluated policy always controls the dual ARX X5.
+
+From this directory, after accepting the Isaac Sim EULA, select an idle GPU
+and use its Vulkan index for Kit. In a container exposing only one device,
+the Vulkan index is normally zero.
+
+```sh
+export ROBODOJO_ROOT=/path/to/RoboDojo
+export WORLD_PYTHON=/path/to/envs/RoboDojo/bin/python
+export OMNI_KIT_ACCEPT_EULA=YES CUDA_VISIBLE_DEVICES=6 CHAMBER_GPU_IDS=6
+chamber lint tasks/*
+printf '%s\n' '{"workers":"1","sandbox":"local","sim_gpus":"6","max_turns":5}' > smoke.json
+chamber run -p tasks/robodojo-stack-blocks-by-language --mode rl -c smoke.json \
+  --world-python "$WORLD_PYTHON" -a random -k 2
+chamber run -p tasks/robodojo-align-blocks --mode eval --env local \
+  --world-python "$WORLD_PYTHON" -a random -k 1
+```
+
+The five-turn cap is only for the RL smoke test. Keep Kit, CUDA and OptiX
+caches writable. An offline Kit installation needs the extensions required by
+the pinned Isaac Lab experience, including the matching URDF importer. Supply
+a curated local extension folder with `ROBODOJO_EXTS`. Local workers place Kit and
+`eval_result` in their own scratch directory.
+The worker owns the main thread and one SimulationApp. Closing it invokes
+Kit's immediate shutdown after the environment has released its cameras.
+
+For a paired startup test, set `isolate_shader_cache = true` in the task's
+`adapter_kwargs`. Leave `ROBODOJO_KIT_ARGS` free of portable-root overrides.
+Each worker gets private writable Kit, driver, CUDA and OptiX cache directories
+until shutdown. To seed them, set `ROBODOJO_SHADER_SEED` to a local snapshot
+parent and `ROBODOJO_SHADER_KEY` to a single directory name identifying the
+driver, GPU model and Kit build. The worker copies only `cache`, `gl`, `cuda`,
+`optix` and `xdg` under that key. Missing snapshots start cold. Use a frozen
+snapshot from a matching runtime. Keep recording off for timing runs.
+`record_video = true` delegates video capture to EvalEnv.
+
+Compare startup, first reset, peak VRAM and first-frame RGB-D with the same
+layouts and actions, first at one worker, then at multiple workers per device
+with `chamber serve-rollout --max-parallel-boots-per-gpu 1`. Check the native
+reward and final grade for every lane.
+
+Allow extra time on a cold shader cache. On an RTX 5090 the first reset of
+`hang_mugs_random` exceeded Chamber 0.1.0's 120 s worker call timeout while
+Kit was compiling ray-tracing shaders for the cluttered scene. The worker
+startup timeout applies only until the initial handshake. A client using
+`SubprocessWorldWorker.call` can give the reset request a longer timeout.
+The 12 GiB reservation includes headroom over the measured sample workloads.
+It is not a measured upper bound across all layouts.
+
+## Interface and scoring
+
+* Reset chooses layout `seed % layout_count` in the `arx_x5/0` evaluation bank.
+  The task count comes from the matching `<task>_<number>.json` files, excluding
+  metadata sidecars. `eval_nums` limits official trials, not the available layouts.
+  Use the returned instruction for layout-specific colors, objects and order.
+* Actions and proprioception have 14 values, left arm first, then right.
+  Each group contains six absolute joint angles in radians and one normalized
+  gripper position (0 closed, 1 open). Chamber exposes scalar bounds of ±π
+  and RoboDojo clips each gripper to [0, 1].
+* `cam_head`, `cam_left_wrist`, and `cam_right_wrist` return upright 640×480
+  RGB uint8 images. The observation manager synchronizes all three captures.
+  Use `num_envs=1` for interactive snapshots with aligned float32 depth in
+  meters. Batched RL workers keep the three tiled RGB cameras and report
+  `has_depth=false`. Camera transforms and arm poses use the same world
+  coordinates relative to each environment's origin.
+* Each step uses `EvalEnv.take_action` and its official end check. Step reward
+  is binary. The final grade runs the task's reward checks and returns 1 for
+  success, otherwise the official process score divided by 100 when available,
+  or 0. The worker substitutes local actions for the WebSocket policy client
+  and skips MP4 recording.
+
+## Reference image
+
+Build the upstream image from the pinned source with initialized submodules,
+then supply the resolved simulator assets as a named BuildKit context. The
+second build embeds these assets for Chamber's Docker worker. Allow enough
+space for both the simulator and the assets.
+
+```sh
+docker build -t robodojo:2424484 "$ROBODOJO_ROOT"
+docker build --build-context assets="$(realpath "$ROBODOJO_ROOT/Assets")" \
+  -t chamber-robodojo:1.0 .
+```
+
+## Task inventory
+
+Set `ROBODOJO_ROOT` and run `python3 generate_tasks.py` to regenerate tasks from the installed layouts.
+It prints the registry entry to stdout and leaves the hub registry untouched.
+Directory names use the prefix `robodojo-`, lowercase letters and hyphens
+in place of underscores. The identifiers below preserve upstream case.
+
+### Generalization (24)
+
+- `arrange_largest_number`
+- `arrange_largest_number_random`
+- `fold_clothes`
+- `fold_clothes_random`
+- `hang_mugs`
+- `hang_mugs_random`
+- `make_toast`
+- `make_toast_random`
+- `pack_objects_into_box`
+- `pack_objects_into_box_random`
+- `pour_liquid_into_cup`
+- `pour_liquid_into_cup_random`
+- `push_T`
+- `push_T_random`
+- `sort_nesting_dolls_by_size`
+- `sort_nesting_dolls_by_size_random`
+- `stack_blocks`
+- `stack_blocks_random`
+- `stack_bowls`
+- `stack_bowls_random`
+- `store_laptop_and_headphones`
+- `store_laptop_and_headphones_random`
+- `sweep_blocks`
+- `sweep_blocks_random`
+
+### Memory (6)
+
+- `cover_blocks`
+- `match_and_pick_from_conveyor`
+- `swap_blocks`
+- `swap_T`
+- `press_by_number`
+- `imitate_sorting_sequence`
+
+### Precision (8)
+
+- `fasten_screws`
+- `plug_in_charger`
+- `insert_tubes`
+- `pour_balls_into_vase`
+- `play_Xylophone`
+- `deposit_coin`
+- `insert_key`
+- `build_tower`
+
+### Long horizon (8)
+
+- `fill_pen_holder`
+- `classify_objects`
+- `put_bottles_into_dustbin`
+- `play_tic_tac_toe`
+- `fill_egg_holder`
+- `organize_table`
+- `make_kong`
+- `play_stacking_toy`
+
+### Open (8)
+
+- `align_blocks`
+- `general_pickup`
+- `solve_equation`
+- `stack_blocks_by_language`
+- `classify_objects_by_language`
+- `pick_from_conveyor_by_image`
+- `store_tools_in_toolbox`
+- `pour_by_language`

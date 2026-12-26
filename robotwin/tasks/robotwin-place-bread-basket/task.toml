@@ -1,0 +1,20 @@
+schema_version = "1.1"
+
+[task]
+name = "robotwin/robotwin-place-bread-basket"
+description = "Put the bread in the basket. If there are two pieces, pick them up simultaneously with both arms."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 4.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robotwin:2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_name = "place_bread_basket" }
+max_steps = 700
+
+[metadata.chamber.world.observe]
+cameras = ["head_camera", "left_camera", "right_camera", "front_camera"]
+image_hw = [240, 320]

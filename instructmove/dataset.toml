@@ -1,0 +1,22 @@
+[dataset]
+name = "instructmove"
+version = "1.0"
+description = "InstructMove language-grounded manipulation on PiperX and Franka Panda"
+kind = "world"
+tasks = ["tasks/*"]
+
+[runtime]
+graphics = "kit"
+cpu_threads = 8
+startup_timeout_s = 600
+reset_timeout_s = 900
+required_env = ["INSTRUCTMOVE_ROOT", "ORCHARD_ASSET"]
+
+[runtime.prepend_path]
+PYTHONPATH = ["$CUROBO_ROOT/src"]
+
+[defaults.chamber.reward_spec]
+raw_min = 0
+raw_max = 1
+normalized = true
+binary_success = true

@@ -1,0 +1,18 @@
+schema_version = "1.1"
+
+[task]
+name = "robocasa/robocasa-closemicrowave"
+description = "Complete CloseMicrowave in the kitchen. Follow the episode instruction returned at reset."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+tags = ["atomic"]
+resources = { gpus = 1, vram_gb = 4.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-robocasa:1.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { env_name = "CloseMicrowave" }
+observe = { cameras = ["left", "right", "wrist"] }
+max_steps = 300

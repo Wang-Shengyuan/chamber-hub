@@ -1,0 +1,17 @@
+schema_version = "1.1"
+
+[task]
+name = "ruabench/ruabench-stamp-sheets-single-dex"
+description = "Stamp each unstamped sheet inside its marked box."
+
+[metadata.chamber]
+format = "chamber/0.4"
+kind = "world"
+resources = { gpus = 1, vram_gb = 16.0 }
+
+[metadata.chamber.world]
+deps = { docker_image = "chamber-ruabench:0.2.0" }
+adapter = "../../adapter.py:make_world"
+adapter_kwargs = { task_id = "W-U08-DEX", mode = "offline" }
+observe = { cameras = ["external", "wrist"] }
+max_steps = 3600
