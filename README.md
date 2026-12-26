@@ -1,5 +1,8 @@
 # Chamber Hub
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Benchmarks](https://img.shields.io/badge/Benchmarks-13%20suites%20%2F%202%2C433%20tasks-brightgreen.svg)](registry.json)
+
 Official decoupled benchmark registry for
 [Chamber](https://github.com/tsinghua-fib-lab/chamber): **13 embodied
 benchmarks, 18 dataset suites, and 2,433 interactive tasks** with official
