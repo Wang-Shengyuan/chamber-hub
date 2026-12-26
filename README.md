@@ -1,6 +1,5 @@
 # Chamber Hub
 
-[![Hub CI](https://github.com/tsinghua-fib-lab/chamber-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/tsinghua-fib-lab/chamber-hub/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Benchmarks](https://img.shields.io/badge/Benchmarks-13%20suites%20%2F%202%2C433%20tasks-brightgreen.svg)](registry.json)
 
