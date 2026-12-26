@@ -50,21 +50,28 @@ The [registry](registry.json) contains **13 benchmarks, 18 dataset names and
 2,433 distinct task paths**. Counts below refer to task directories. Episodes
 can vary by seed, layout or perturbation.
 
-| Setup guide | Dataset argument | Simulator | Tasks |
-| --- | --- | --- | ---: |
-| [LIBERO](libero/README.md) | `-d libero@1.0` | MuJoCo | 130 |
-| [LIBERO-Plus](libero-plus/README.md) | `-d libero-plus@1.0` | MuJoCo | 28 |
-| [LIBERO-PRO](libero-pro/README.md) | `-d libero-pro@1.0` | MuJoCo | 1,059 |
-| [ManiSkill3](maniskill3/README.md) | `-d maniskill3@1.0` | SAPIEN | 44 |
-| [RoboCasa](robocasa/README.md) | `-d robocasa@1.0` | MuJoCo | 370 |
-| [RoboTwin](robotwin/README.md) | `-d robotwin@2.0` | SAPIEN | 50 |
-| [RoboDojo](robodojo/README.md) | `-d robodojo@1.0` | Isaac Sim 5.1 | 54 |
-| [Mind2Act](mind2act/README.md) | `-d mind2act@1.0` | Isaac Sim 5.1 | 24 |
-| [RUA-Bench](ruabench/README.md) | `-d ruabench@0.2.0` | Isaac Sim 5.1 + Isaac Lab 2.3 | 73 |
-| [RoboWild](robowild/README.md) | `-d robowild@1.0` | Isaac Sim 6.0.1 + Newton | 341 |
-| [Genie Sim 4](geniesim/README.md) | `-d geniesim@4.0` | Isaac Sim 6.2 | 131 |
-| [RoboLab120](robolab120/README.md) | `-d robolab120@0.3.3` | Isaac Sim 5.1 | 120 |
-| [InstructMove](instructmove/README.md) | `-d instructmove@1.0` | Isaac Sim 5.1 | 9 |
+> **GPU Hardware Requirement:** Benchmarks marked **RTX GPU (RT Cores)** use
+> NVIDIA Isaac Sim's RTX renderer and **cannot run on non-RTX training GPUs
+> (A100 / A800 / H100 / H800 / H200)**. Run those on an RTX host (RTX 4090 /
+> 5090 / L40S / RTX PRO 6000) and pair it with your A800/H100 model server via
+> [Disaggregated mode](https://github.com/tsinghua-fib-lab/chamber#2-disaggregated-evaluation--rl-separate-model-gpus--simulator-gpus).
+> Only **MuJoCo** and raster **SAPIEN** suites support colocated eval on A100/A800/H100.
+
+| Setup guide | Dataset argument | Simulator | Simulator GPU | Tasks |
+| --- | --- | --- | --- | ---: |
+| [LIBERO](libero/README.md) | `-d libero@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 130 |
+| [LIBERO-Plus](libero-plus/README.md) | `-d libero-plus@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 28 |
+| [LIBERO-PRO](libero-pro/README.md) | `-d libero-pro@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 1,059 |
+| [ManiSkill3](maniskill3/README.md) | `-d maniskill3@1.0` | SAPIEN (Vulkan) | Any NVIDIA GPU (Vulkan) | 44 |
+| [RoboCasa](robocasa/README.md) | `-d robocasa@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 370 |
+| [RoboTwin](robotwin/README.md) | `-d robotwin@2.0` | SAPIEN (Vulkan) | Any NVIDIA GPU (raster; RTX for ray-tracing) | 50 |
+| [RoboDojo](robodojo/README.md) | `-d robodojo@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 54 |
+| [Mind2Act](mind2act/README.md) | `-d mind2act@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 24 |
+| [RUA-Bench](ruabench/README.md) | `-d ruabench@0.2.0` | Isaac Sim 5.1 + Isaac Lab 2.3 | **RTX GPU (RT Cores)** | 73 |
+| [RoboWild](robowild/README.md) | `-d robowild@1.0` | Isaac Sim 6.0.1 + Newton | **RTX GPU (RT Cores)** | 341 |
+| [Genie Sim 4](geniesim/README.md) | `-d geniesim@4.0` | Isaac Sim 6.2 | **RTX GPU (RT Cores)** | 131 |
+| [RoboLab120](robolab120/README.md) | `-d robolab120@0.3.3` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 120 |
+| [InstructMove](instructmove/README.md) | `-d instructmove@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 9 |
 
 Five LIBERO subsets reuse the same tasks and adapter. Select one with
 `-d libero-spatial@1.0`, `-d libero-object@1.0`, `-d libero-goal@1.0`,
