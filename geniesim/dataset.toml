@@ -43,7 +43,6 @@ reward_spec = { raw_min = 0.0, raw_max = 1.0, normalized = true, binary_success 
 
 [defaults.chamber.world]
 adapter = "adapter.py:make_world"
-max_steps = 1200
 observe = { cameras = ["head", "left_hand", "right_hand"] }
 
 [defaults.chamber.world.deps]

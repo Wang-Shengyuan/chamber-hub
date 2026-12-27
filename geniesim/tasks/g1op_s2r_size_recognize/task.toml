@@ -8,4 +8,5 @@ description = "size recognize"
 episode_space = { kind = "finite", count = 50 }
 
 [metadata.chamber.world]
+max_steps = 400
 adapter_kwargs = { config_name = "g1op_s2r_size_recognize" }

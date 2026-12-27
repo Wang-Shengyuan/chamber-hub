@@ -8,4 +8,5 @@ description = "scrape chicken bone into bin"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 1350
 adapter_kwargs = { config_name = "arxone_crsemb_scrape_chicken_bone_into_bin" }

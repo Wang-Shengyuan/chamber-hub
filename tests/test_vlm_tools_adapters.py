@@ -127,6 +127,7 @@ def test_native_calibration_roundtrip(name, tmp_path, monkeypatch):
             },
             base,
             None,
+            {},
         )
     for camera in obs["depths"]:
         reply = inspect_depth(obs, camera, u, v)
@@ -270,8 +271,12 @@ def test_dojo_batch_ee_keys_and_idle_partner():
 
 @pytest.mark.parametrize("dual", [False, True])
 @pytest.mark.parametrize("dex", [False, True])
-def test_rua_modes_and_hand_targets(dual, dex):
+def test_rua_modes_and_hand_targets(dual, dex, monkeypatch):
     w = instance("ruabench", "RUABenchWorld")
+    w.planner_python = sys.executable
+    monkeypatch.setitem(
+        w.execute_command.__globals__, "_require_planner", lambda _: None
+    )
     # The single FR3 hand puts the thumb last, the dual ARX5 puts it first.
     names = ["index"] * 4 + ["middle"] * 4 + ["ring"] * 4 + ["pinky"] * 5
     names = ["thumb"] * 5 + names if dual else names + ["thumb"] * 5
@@ -292,7 +297,12 @@ def test_rua_modes_and_hand_targets(dual, dex):
         for key in (["right", "left"] if dual else ["arm"])
     }
     sent = []
-    w._send = lambda payload, render: sent.append(payload)
+
+    def send(payload, render):
+        sent.append(payload)
+        return {}, 0, False, False, {"applied_steps": 1}
+
+    w._send = send
     side = "left" if dual else "arm"
 
     def last():
@@ -346,6 +356,111 @@ def test_rua_planner_discovery(tmp_path, monkeypatch):
     assert options()["planner_python"] == "custom"
 
 
+def test_rua_missing_planner_fails_before_motion():
+    w = instance("ruabench", "RUABenchWorld")
+    w.planner_python = None
+    with pytest.raises(RuntimeError, match="scripts/install.sh planner"):
+        list(w.execute_command("move_eef", DUAL, 1))
+
+
+def test_rua_planner_checks_the_separate_environment_once(monkeypatch):
+    require = module("ruabench")["_require_planner"]
+    calls = []
+    monkeypatch.setattr("subprocess.run", lambda cmd, **kwargs: calls.append(cmd))
+    require(sys.executable)
+    require(sys.executable)
+    assert calls == [[sys.executable, "-P", "-c", "import curobo"]]
+
+
+@pytest.mark.parametrize("terminal", ["submit", "done", "timeout"])
+def test_rua_counts_sdk_actions_and_finishes_once(terminal):
+    w = instance("ruabench", "RUABenchWorld")
+    w.capture = NS(value=True)
+    w.mode = "offline"
+    w._limits = lambda spec: None
+    w._observe = lambda obs: obs
+    finishes = []
+
+    def step(payload):
+        return (
+            {},
+            [0],
+            [terminal == "done"],
+            [terminal == "timeout"],
+            {"success": [False], "score": [10], "chunk": {"executed_actions": [3]}},
+        )
+
+    def finish():
+        finishes.append(True)
+        return {}, [1], [True], [False], {"success": [True], "score": [90]}
+
+    w.env = NS(
+        step=step,
+        finish=finish,
+        action_spec={},
+        reset=lambda seeds: ({}, {"seed": seeds}),
+    )
+    w.reset(1)
+    result = w._send({}, False)
+    assert result[-1] == {"success": terminal != "submit", "applied_steps": 3}
+    assert len(finishes) == int(terminal != "submit")
+    assert (
+        w.grade()
+        == w.grade()
+        == {"success": True, "score": 90, "raw_score": 90, "reward": 1, "steps": 3}
+    )
+    assert len(finishes) == 1
+    w.reset(2)
+    assert w.grade()["steps"] == 0 and len(finishes) == 2
+
+
+def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
+    recover = module("ruabench")["_recover_ik"]
+    actions = NS(error="IK miss", error_code="ik_no_solution")
+    slot = NS(actions=actions, active=True, valid=True)
+    env = NS(_action_records={"moved": [object()]})
+    assert not recover(env, slot, "moved")
+    actions.error_code = "infrastructure"
+    assert not recover(env, slot, "pending")
+    actions.error_code = "ik_no_solution"
+    assert recover(env, slot, "pending")
+    assert actions.error is actions.error_code is None
+
+    w = instance("ruabench", "RUABenchWorld")
+    w.planner_python, w.final_info, w.steps = sys.executable, None, 0
+    monkeypatch.setitem(
+        w.execute_command.__globals__, "_require_planner", lambda _: None
+    )
+    w.capture = NS(value=True)
+    w._observe = lambda obs: obs
+    w.tool_grips = {}
+    w.arms = {
+        "panda": NS(name="panda", arm_joint_names=range(7), gripper_max_width_m=0.08)
+    }
+    w.dim = 8
+    w._limits()
+    w.measured = {"arm": {"joint_positions": [0] * 7, "gripper_position": [0.08]}}
+    attempts = iter([0, 1])
+
+    def step(payload):
+        count = next(attempts)
+        return (
+            {"ik_rejected": not count},
+            [0],
+            [False],
+            [False],
+            {"chunk": {"executed_actions": [count]}, "success": [False]},
+        )
+
+    w.env = NS(step=step)
+    with pytest.raises(InvalidActionError, match="IK") as exc:
+        execute(w, "move_eef", {"arms": {"arm": GOAL}})
+    assert exc.value.applied_steps == w.steps == 0
+    assert w.capture.value and not w.tool_grips
+    execute(w, "wait_steps", {"steps": 1})
+    assert w.steps == 1
+
+
 def test_rua_sdk_base_conversion_and_mode_restore(monkeypatch):
     m = module("ruabench")
 
@@ -393,6 +508,39 @@ def load_genie(monkeypatch, name):
     monkeypatch.setitem(sys.modules, name, m)
     spec.loader.exec_module(m)
     return m
+
+
+@pytest.mark.parametrize(
+    "key", ["camera_drop_frame", "camera_noise", "camera_occlusion"]
+)
+def test_genie_augmentation_withholds_geometry_and_reuses_masks(monkeypatch, key):
+    adapter = load_genie(monkeypatch, "adapter")
+    monkeypatch.setitem(sys.modules, "cv2", NS())
+    caches = []
+
+    def blackout(cache, images, config):
+        caches.append(cache.setdefault("mask", object()))
+        return {"head": np.zeros_like(images["head"])}
+
+    monkeypatch.setitem(
+        sys.modules,
+        "geniesim_benchmark.utils.generalization_utils",
+        NS(apply_camera_image_augmentation=blackout),
+    )
+    config = {key: {"enable": True}}
+    raw = {
+        "images": {"head": np.ones((2, 3, 3), np.uint8)},
+        "depth": {"head": np.ones((2, 3))},
+    }
+    cache = {}
+    for episode_cache in (cache, cache, {}):
+        obs = adapter._cameras(raw, np.eye(4), config, episode_cache)
+        assert not obs["images"]["head"].any()
+        assert obs["depths"] == obs["cameras_meta"] == {}
+        assert inspect_depth(obs, "head", 1, 0)["world_xyz"] is None
+    assert caches[0] is caches[1] and caches[1] is not caches[2]
+    assert not adapter._augmented({key: {"enable": False}})
+    assert not adapter._augmented({"camera_position": {"enable": True}})
 
 
 @pytest.mark.parametrize("engine", ["isaac", "mujoco", "libuipc", "newton"])
@@ -488,6 +636,11 @@ def test_genie_native_ik_and_one_dispatch_per_tool(monkeypatch, engine):
             dispatches() == n + 1 and result[-1]["applied_steps"] == len(rows) - before
         )
 
+    mock.eef_poses_to_joints = lambda *args: np.ones((1, 14))
+    send("move_eef", DUAL, limit=1)
+    np.testing.assert_allclose(rows[-1][:7], 0.05)
+    np.testing.assert_allclose(w.tool_positions[:7], 0.05)
+    mock.eef_poses_to_joints = convert
     send("move_eef", DUAL)
     assert len(rows) > 1
     np.testing.assert_allclose(rows[-1][:7], 0.2)

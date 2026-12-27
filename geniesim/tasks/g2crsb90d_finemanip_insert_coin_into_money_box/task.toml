@@ -8,4 +8,5 @@ description = "insert coin into money box"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 900
 adapter_kwargs = { config_name = "g2crsb90d_finemanip_insert_coin_into_money_box" }

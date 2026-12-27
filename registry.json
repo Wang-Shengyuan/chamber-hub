@@ -6349,8 +6349,8 @@
   },
   {
     "name": "robocasa",
-    "version": "1.0",
-    "description": "RoboCasa 1.0 kitchen environments (70 atomic including five aliases, 300 composite)",
+    "version": "1.0.1",
+    "description": "RoboCasa 1.0.1 kitchen environments (70 atomic including five aliases, 300 composite)",
     "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "robocasa",
     "tasks": [

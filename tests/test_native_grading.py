@@ -18,7 +18,16 @@ def test_official_grade(success, score, reward):
     dojo = runpy.run_path(str(ROOT / "robodojo/adapter.py"))["RoboDojoWorld"]
     sdk = object.__new__(rua)
     sdk.steps = 1
-    sdk.info = {"success": [success], "score": [score]}
+    sdk.final_info = None
+    sdk.env = SimpleNamespace(
+        finish=lambda: (
+            {},
+            [0],
+            [True],
+            [False],
+            {"success": [success], "score": [score]},
+        )
+    )
     world = object.__new__(dojo)
     world.env = SimpleNamespace(
         reward_manager=SimpleNamespace(

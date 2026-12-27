@@ -8,4 +8,5 @@ description = "pour workpiece"
 episode_space = { kind = "finite", count = 20 }
 
 [metadata.chamber.world]
+max_steps = 900
 adapter_kwargs = { config_name = "g2op_manip_pour_workpiece" }

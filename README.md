@@ -68,7 +68,7 @@ can vary by seed, layout or perturbation.
 | [LIBERO-Plus](libero-plus/README.md) | `-d libero-plus@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 28 |
 | [LIBERO-PRO](libero-pro/README.md) | `-d libero-pro@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 1,059 |
 | [ManiSkill3](maniskill3/README.md) | `-d maniskill3@1.0` | SAPIEN (Vulkan) | Any NVIDIA GPU (Vulkan) | 44 |
-| [RoboCasa](robocasa/README.md) | `-d robocasa@1.0` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 370 |
+| [RoboCasa](robocasa/README.md) | `-d robocasa@1.0.1` | MuJoCo (EGL) | Any NVIDIA GPU (A800/H100/RTX) | 370 |
 | [RoboTwin](robotwin/README.md) | `-d robotwin@2.0` | SAPIEN (Vulkan) | Any NVIDIA GPU (raster; RTX for ray-tracing) | 50 |
 | [RoboDojo](robodojo/README.md) | `-d robodojo@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 54 |
 | [Mind2Act](mind2act/README.md) | `-d mind2act@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 24 |

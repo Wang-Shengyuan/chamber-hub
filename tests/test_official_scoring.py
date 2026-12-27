@@ -122,7 +122,9 @@ def test_robocasa_reset_selects_kitchens(monkeypatch, options, expected):
     monkeypatch.delenv("ROBOCASA_ASSET_ROOT", raising=False)
     monkeypatch.setenv("MUJOCO_GL", "egl")
     monkeypatch.setitem(
-        sys.modules, "robocasa", SimpleNamespace(models=SimpleNamespace())
+        sys.modules,
+        "robocasa",
+        SimpleNamespace(models=SimpleNamespace(), __version__="1.0.1"),
     )
     monkeypatch.setitem(sys.modules, "robocasa.models", sys.modules["robocasa"].models)
     monkeypatch.setitem(
@@ -151,6 +153,21 @@ def test_robocasa_reset_selects_kitchens(monkeypatch, options, expected):
     assert calls[0]["seed"] == 7
     task = read(ROOT / "robocasa/tasks/robocasa-opendrawer/task.toml")
     assert task["metadata"]["chamber"]["world"]["max_steps"] == 750
+    sys.modules["robocasa"].__version__ = "1.0.0"
+    with pytest.raises(RuntimeError, match="Expected RoboCasa 1.0.1"):
+        adapter.make_world("PrepareCoffee")
+
+
+def test_robocasa_image_and_horizons():
+    folder = ROOT / "robocasa"
+    assert read(folder / "dataset.toml")["dataset"]["version"] == "1.0.1"
+    docker = (folder / "Dockerfile").read_text()
+    assert "8471065f52d088a0070d310c0d6ed599d099089e" in docker
+    assert "RUN python /opt/check_prepare_coffee.py" in docker
+    for name, limit in [("preparecoffee", 1800), ("adjustwatertemperature", 450)]:
+        world = resolve_task(folder / "tasks" / f"robocasa-{name}").meta.world
+        assert world.deps.docker_image == "chamber-robocasa:1.0.1"
+        assert world.max_steps == limit and world.blind
 
 
 def test_robotwin_default_preserves_task_settings():
@@ -478,16 +495,59 @@ def test_geniesim_seasons_and_native_points(tmp_path):
     assert first["e2e"] == 25 and second["e2e"] == 0
     assert first["ader"] == second["ader"] == 50
     assert not report["warnings"]
-    report = run(
-        tmp_path,
-        "geniesim",
-        [
-            episode("g2op_if_pick_block_color", raw_score=0.25),
-            episode("g2op_if_pick_block_color", seed=1, status="error", raw_score=1),
-        ],
+
+
+def test_geniesim_valid_episode_weighting_and_unrounded_tracks(tmp_path):
+    task = "g2crsbwuji_dexmanip_fold_cloth"
+    rows = [
+        episode(task, native_scores={"DEXHAND2_POLICY_BUDGET_WEIGHTED": 1}),
+        episode(task, seed=1, status="error", error="missing episode"),
+        episode(task, seed=2, native_scores={"valid": False}),
+    ]
+    rows.extend(
+        episode(
+            "g2crsbwuji_dexmanip_stack_bowls",
+            False,
+            seed=seed,
+            native_scores={"POLICY_BUDGET_WEIGHTED": 0},
+        )
+        for seed in (0, 1)
     )
-    assert report["season_i"]["score"] == 12.5 and "season_ii" not in report
-    assert any("POLICY_BUDGET_WEIGHTED" in w for w in report["warnings"])
+    rows.append(
+        episode(
+            "g2crsb90d_wbc_clean_the_blackboard",
+            native_scores={"POLICY_BUDGET_WEIGHTED": 1},
+        )
+    )
+    report = run(tmp_path, "geniesim", rows)
+    assert report == run(tmp_path, "geniesim", list(reversed(rows)))
+    assert report["excluded"] == 2 and report["category"] == "policy"
+    season = report["season_ii"]
+    track = season["by_track"]["dexmanip"]
+    assert track["tasks"] == 2 and track["episodes"] == 3
+    assert track["score"] == track["e2e"] == pytest.approx(100 / 3)
+    assert season["score"] == pytest.approx(200 / 3)
+
+
+@pytest.mark.parametrize("value", [None, True, -0.1, 1.01, float("nan")])
+def test_geniesim_rejects_invalid_or_missing_budget(monkeypatch, value):
+    metric = load(monkeypatch, "metric")
+    native = {"WEIGHTED": 1, "STEPS": [{"score": 1}]}
+    if value is not None:
+        native["POLICY_BUDGET_WEIGHTED"] = value
+    with pytest.raises(ValueError, match="POLICY_BUDGET_WEIGHTED"):
+        metric.score([episode("g2op_if_pick_block_color", native_scores=native)])
+
+
+def test_geniesim_agent_calls_are_distinct_from_policy_dispatches(monkeypatch):
+    metric = load(monkeypatch, "metric")
+    native = {"POLICY_BUDGET_WEIGHTED": 0.25, "dispatch_count": 2}
+    rows = [episode("g2op_if_pick_block_color", native_scores=native)]
+    with pytest.raises(ValueError, match="AGENT_BUDGET_WEIGHTED"):
+        metric.score(rows, category="agent")
+    native["AGENT_BUDGET_WEIGHTED"] = 0.75
+    assert metric.score(rows, category="agent")["season_i"]["score"] == 75
+    assert metric.score(rows, category="policy")["season_i"]["score"] == 25
 
 
 def load(monkeypatch, name, dataset="geniesim"):

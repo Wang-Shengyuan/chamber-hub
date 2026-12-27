@@ -8,4 +8,5 @@ description = "transport cartons to table"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 15600
 adapter_kwargs = { config_name = "g2crsb90d_wbc_transport_cartons_to_table" }

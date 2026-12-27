@@ -8,4 +8,5 @@ description = "pour 50ml into graduated cylinder"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 3300
 adapter_kwargs = { config_name = "agilex_crsemb_pour_50ml_into_graduated_cylinder" }

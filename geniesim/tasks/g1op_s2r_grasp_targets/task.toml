@@ -8,4 +8,5 @@ description = "grasp targets"
 episode_space = { kind = "finite", count = 100 }
 
 [metadata.chamber.world]
+max_steps = 400
 adapter_kwargs = { config_name = "g1op_s2r_grasp_targets" }

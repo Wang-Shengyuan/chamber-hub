@@ -8,4 +8,5 @@ description = "put the plates on the shelf"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 7800
 adapter_kwargs = { config_name = "g2crsb90d_wbc_put_the_plates_on_the_shelf" }

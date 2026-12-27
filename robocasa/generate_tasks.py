@@ -1,4 +1,4 @@
-"""Run with RoboCasa v1.0 installed. --registry emits a standalone JSON entry."""
+"""Run with RoboCasa 1.0.1 installed. --registry emits a standalone JSON entry."""
 
 import argparse
 import contextlib
@@ -22,7 +22,7 @@ def registry():
         {"name": p.parent.name, "path": p.parent.relative_to(ROOT.parent).as_posix()}
         for p in sorted((ROOT / "tasks").glob("*/task.toml"))
     ]
-    return {"name": "robocasa", "version": "1.0", "path": "robocasa", "tasks": tasks}
+    return {"name": "robocasa", "version": "1.0.1", "path": "robocasa", "tasks": tasks}
 
 
 def generate():
@@ -35,7 +35,7 @@ def generate():
 
     import robocasa
 
-    assert robocasa.__version__ in ("1.0.0", "1.0.1")
+    assert robocasa.__version__ == "1.0.1"
     splits = {env: split for split, tasks in TARGET_TASKS.items() for env in tasks}
     assert len(splits) == 50
     limits = ATOMIC_TASK_DATASETS | COMPOSITE_TASK_DATASETS
@@ -48,10 +48,6 @@ def generate():
         tags = [group]
         if env in splits:
             tags += ["leaderboard_50", splits[env]]
-            if robocasa.__version__ == "1.0.0":
-                horizon = horizon * 3 // 2
-        elif robocasa.__version__ == "1.0.1" and env in limits:
-            horizon = horizon * 2 // 3
         name = "robocasa-" + env.lower()
         alias = (
             f'alias_of = "robocasa/robocasa-{ALIASES[env].lower()}"\n'
@@ -75,7 +71,6 @@ kind = "world"
 {classification}resources = {{ gpus = 1, vram_gb = 4.0 }}
 
 [metadata.chamber.world]
-deps = {{ docker_image = "chamber-robocasa:1.0" }}
 adapter = "../../adapter.py:make_world"
 adapter_kwargs = {{ env_name = "{env}" }}
 observe = {{ cameras = ["left", "right", "wrist"] }}

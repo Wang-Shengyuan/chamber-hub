@@ -8,4 +8,5 @@ description = "backgen pick block shape"
 episode_space = { kind = "finite", count = 100 }
 
 [metadata.chamber.world]
+max_steps = 400
 adapter_kwargs = { config_name = "g2op_robust_backgen_pick_block_shape" }

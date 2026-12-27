@@ -8,4 +8,5 @@ description = "camqualgen straighten object"
 episode_space = { kind = "finite", count = 50 }
 
 [metadata.chamber.world]
+max_steps = 500
 adapter_kwargs = { config_name = "g2op_robust_camqualgen_straighten_object" }

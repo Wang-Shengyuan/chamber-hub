@@ -8,4 +8,5 @@ description = "plug charging cable into phone"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 1500
 adapter_kwargs = { config_name = "g2crsb90d_finemanip_plug_charging_cable_into_phone" }

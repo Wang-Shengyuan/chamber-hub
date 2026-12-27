@@ -8,4 +8,5 @@ description = "keyboard keycap swap"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 4500
 adapter_kwargs = { config_name = "arxone_crsemb_keyboard_keycap_swap" }

@@ -8,4 +8,5 @@ description = "organize items"
 episode_space = { kind = "finite", count = 20 }
 
 [metadata.chamber.world]
+max_steps = 600
 adapter_kwargs = { config_name = "g1op_s2r_organize_items" }

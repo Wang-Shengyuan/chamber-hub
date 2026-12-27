@@ -210,12 +210,15 @@ class WujiWorld(ToolControl):
     def grade(self):
         report = self.sim.evaluate(self.dispatches, time.monotonic() - self.started)
         scores = report["result"]["scores"]
+        native = native_scores(
+            report["result"], report.get("policy_dispatch_count", self.dispatches)
+        )
+        if "valid" in report:
+            native["valid"] = report["valid"]
         progress = float(np.mean([item["score"] for item in scores["STEPS"]]))
         return {
             **verdict(scores["E2E"], progress),
-            "native_scores": native_scores(
-                report["result"], report.get("policy_dispatch_count", self.dispatches)
-            ),
+            "native_scores": native,
         }
 
     def close(self):

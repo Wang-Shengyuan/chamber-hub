@@ -8,4 +8,5 @@ description = "deliver tissues"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 3000
 adapter_kwargs = { config_name = "g2crsb90d_wbc_deliver_tissues" }

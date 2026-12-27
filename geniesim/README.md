@@ -7,7 +7,15 @@ Season II 50/50) and eight G1 simulation tasks.
 
 The 131 Isaac tasks enumerate numeric layout directories in order, then
 the problems in each layout. The other five each select one of ten upstream
-instances. Seeds wrap modulo the task's episode count.
+instances. Seeds wrap modulo the task's episode count. The 6,652 entries
+form the full candidate bank. Applying the pinned YAML defaults for layouts
+and episodes samples about **3,917 episodes**. Neither count identifies the
+hidden leaderboard manifest. Record the actual episode selection with results.
+
+Run `python generate_tasks.py --check` with the source checkout configured
+below to verify counts and horizons. Omit `--check` to regenerate the catalog.
+Isaac horizons sum sequential stage limits, respecting enclosing `StepOut`
+deadlines and robot-specific scoring trees. Native checkers can end earlier.
 
 | Included family | Tasks |
 | --- | ---: |
@@ -140,6 +148,23 @@ submitted action chunk counts as one policy dispatch for upstream budget
 monitors. The public snapshot exposes aligned RGB and axial depth in metres,
 OpenCV camera-to-world calibration, joint positions, grippers and world-frame
 end-effector poses in XYZ + WXYZ order. Zero depth denotes invalid pixels.
+When pixel noise, occlusion or frame drops are enabled, all views are RGB-only
+for the episode. Lens masks persist between frames and reset with the episode.
+Physical camera repositioning alone retains the measured calibration.
+
+Following [equations 9–10](https://arxiv.org/pdf/2611.27042#page=8),
+`metric.py` averages valid episodes within each Policy track, then averages
+the unrounded track means equally. Missing, errored and explicitly invalid
+records are counted separately. Valid unsuccessful attempts remain in the mean.
+Partial coverage is diagnostic. The default Policy score requires native
+`POLICY_BUDGET_WEIGHTED` (or its DexHand 2 equivalent), based on accepted
+action dispatches. Agent budgets count inference calls. Use `--category agent`
+only with externally scored `AGENT_BUDGET_WEIGHTED` records from the Agent
+submission protocol. The adapter records Policy evidence only, even when a
+language model controls the robot. Neither category substitutes raw progress.
+The pinned Season I and G1 problem files lack `PolicyDispatchBudget` monitors.
+Their native progress and success remain available, but records without a
+budget score cannot be included in an official budget-weighted report.
 
 The verifier uses the native task tree or DexHand 2 evaluation report.
 Success follows the official E2E flag. Raw score is mean native step progress

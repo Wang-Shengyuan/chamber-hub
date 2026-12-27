@@ -202,6 +202,33 @@ def test_kitchen_aligned_depth_and_deferred_refresh(flip):
     )
 
 
+def test_prepare_coffee_success_is_private_until_grading(tmp_path):
+    world = object.__new__(module("robocasa")["KitchenWorld"])
+    world.env = world.sim_env = SimpleNamespace(
+        action_dim=12,
+        step=lambda action: ({}, 1, True, {"mug_under_dispenser_at_start": True}),
+        _check_success=lambda: True,
+    )
+    world.steps = 0
+    world._observe = lambda render: {"images": {"left": np.zeros((2, 2, 3), np.uint8)}}
+    world.reset = lambda seed, options: dict(
+        world._observe(True), instruction="Prepare coffee"
+    )
+    handler = AdapterHandler(world, max_steps=1800, cameras=["left"])
+    initial = handler.reset(0, {"_chamber_agent_session": True})
+    bridge = WarmWorldBridge(handler, seed=0, observation=initial, workspace=tmp_path)
+    result = handler.step([0.0] * 12)
+    bridge._observe(result["observation"], done=result["done"], steps=1)
+    public = bridge.handle("GET", "/state", {})
+    assert not public["done"] and public["step"] == 1
+    assert (
+        not {"success", "reward", "raw_score", "mug_under_dispenser_at_start"}
+        & public.keys()
+    )
+    assert not public["info"]
+    assert handler.verify()["success"]
+
+
 def test_dojo_camera_uses_lane_origin_once():
     m = module("robodojo")
     rig = SimpleNamespace(
@@ -316,6 +343,7 @@ def test_whole_body_hold_and_hand_vectors(tmp_path, monkeypatch, width):
 
 def test_rua_intermediate_step_restores_capture_and_refreshes_once(monkeypatch):
     world = object.__new__(module("ruabench")["RUABenchWorld"])
+    world.final_info = None
     world.dim, world.steps = 8, 0
     world.capture = SimpleNamespace(value=True)
     world.arms = {
@@ -334,7 +362,13 @@ def test_rua_intermediate_step_restores_capture_and_refreshes_once(monkeypatch):
 
     def step(payload):
         assert not world.capture.value
-        return raw, [0], [False], [False], {"success": [False], "score": [0]}
+        return (
+            raw,
+            [0],
+            [False],
+            [False],
+            {"success": [False], "score": [0], "chunk": {"executed_actions": [1]}},
+        )
 
     def observe():
         assert world.capture.value

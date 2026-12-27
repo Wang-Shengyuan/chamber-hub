@@ -8,4 +8,5 @@ description = "stock and straighten shelf"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 2100
 adapter_kwargs = { config_name = "g2op_manip_stock_and_straighten_shelf" }

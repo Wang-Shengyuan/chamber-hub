@@ -8,4 +8,5 @@ description = "open the roller shutter"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 7050
 adapter_kwargs = { config_name = "g2crsb90d_wbc_open_the_roller_shutter" }

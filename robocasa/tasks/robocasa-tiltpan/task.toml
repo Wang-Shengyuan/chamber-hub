@@ -11,8 +11,7 @@ tags = ["composite"]
 resources = { gpus = 1, vram_gb = 4.0 }
 
 [metadata.chamber.world]
-deps = { docker_image = "chamber-robocasa:1.0" }
 adapter = "../../adapter.py:make_world"
 adapter_kwargs = { env_name = "TiltPan" }
 observe = { cameras = ["left", "right", "wrist"] }
-max_steps = 400
+max_steps = 600

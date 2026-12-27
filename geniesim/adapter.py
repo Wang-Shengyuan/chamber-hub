@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 SIDES = ("left", "right")
+IMAGE_AUGMENTATIONS = ("camera_noise", "camera_occlusion", "camera_drop_frame")
 
 
 def native_scores(result, dispatch_count):
@@ -101,13 +102,25 @@ def _pose(matrix):
     return [*matrix[:3, 3].tolist(), *np.roll(quat, 1).tolist()]
 
 
-def _cameras(raw, base, generalization):
+def _augmented(config):
+    return any((config or {}).get(key, {}).get("enable") for key in IMAGE_AUGMENTATIONS)
+
+
+def _cameras(raw, base, generalization, cache):
     import cv2
     from geniesim_benchmark.utils.generalization_utils import (
         apply_camera_image_augmentation,
     )
 
     images, depths, metadata = {}, {}, {}
+    if _augmented(generalization):
+        # Pixel augmentations invalidate the correspondence to rendered geometry.
+        rgb = {k: np.ascontiguousarray(v[:, :, :3]) for k, v in raw["images"].items()}
+        return {
+            "images": apply_camera_image_augmentation(cache, rgb, generalization),
+            "depths": {},
+            "cameras_meta": {},
+        }
     for name, rgb in raw["images"].items():
         cal = raw["calibration"][name]
         if not cal["available"] or not cal["rgb_depth_aligned"]:
@@ -137,8 +150,6 @@ def _cameras(raw, base, generalization):
             "convention": "cam_to_world",
             "axes": "opencv",
         }
-    if generalization:
-        images = apply_camera_image_augmentation({}, images, generalization)
     return {"images": images, "depths": depths, "cameras_meta": metadata}
 
 
@@ -183,6 +194,8 @@ class ToolControl:
     def execute_command(self, name, args, limit):
         from chamber.rollout.harnesses.tool_motion import hand_targets
 
+        if limit <= 0:
+            return
         spec = self.action_space_info()
         fields = spec["fields"]
         start = np.array(self.tool_positions, dtype=float)
@@ -214,14 +227,11 @@ class ToolControl:
         elif name == "move_base":
             target[slices["chassis"]] = [args["dx"], args["dy"], args["dyaw"]]
         # PiEnv chassis deltas are relative to the chunk head, not the previous tick.
-        n = min(
-            limit,
-            args.get(
-                "steps",
-                min(64, max(1, int(np.ceil(np.max(abs(target - start)) / 0.05)))),
-            ),
+        n = args.get(
+            "steps", min(64, max(1, int(np.ceil(np.max(abs(target - start)) / 0.05))))
         )
-        rows = np.linspace(start, target, n + 1)[1:]
+        trajectory = np.linspace(start, target, n + 1)[1:]
+        rows = trajectory[:limit]
         result = self.step_chunk(rows)
         # Retain finger targets under contact and arm targets during subsequent holds.
         self.tool_positions = rows[result[-1]["applied_steps"] - 1].tolist()
@@ -351,7 +361,10 @@ class World(ToolControl):
         env.current_step = 0
         env.policy_dispatch_count = 0
         env.set_current_task(index)
-        env.set_depth_status(True)
+        self.camera_cache = {}
+        self.has_depth = not _augmented(env.get_camera_gen_config())
+        self.spec["observation_spec"]["has_depth"] = self.has_depth
+        env.set_depth_status(self.has_depth)
         env.set_infer_status(True)
         self.evaluation = TaskEvaluation(
             task_name=b.args.task_name,
@@ -476,7 +489,7 @@ class World(ToolControl):
             instruction=env.task.get_instruction()[0],
             proprio=self.tool_positions,
             robot_state={"frame": "world", "base_pose": self.tool_base, "arms": arms},
-            **_cameras(raw, base, env.get_camera_gen_config()),
+            **_cameras(raw, base, env.get_camera_gen_config(), self.camera_cache),
         )
 
     def _score(self):
@@ -515,7 +528,7 @@ class World(ToolControl):
             )
             if done or (stop_on_success and info["success"]):
                 if not obs:
-                    env.set_depth_status(True)
+                    env.set_depth_status(self.has_depth)
                     env.set_infer_status(True)
                     obs = self._observe(env.get_observation())
                 break
@@ -536,7 +549,7 @@ class World(ToolControl):
         for callback in self.callbacks:
             callback(env, parts)
         env.set_infer_status(render)
-        env.set_depth_status(render)
+        env.set_depth_status(render and self.has_depth)
         env.settle_due = render
         raw, done, update, _ = env.step(parts)
         if done or update:

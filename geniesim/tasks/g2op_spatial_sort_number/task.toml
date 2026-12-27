@@ -8,4 +8,5 @@ description = "sort number"
 episode_space = { kind = "finite", count = 30 }
 
 [metadata.chamber.world]
+max_steps = 1200
 adapter_kwargs = { config_name = "g2op_spatial_sort_number" }

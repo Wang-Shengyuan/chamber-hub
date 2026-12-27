@@ -8,4 +8,5 @@ description = "install bearing shaft seat5mm"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 1650
 adapter_kwargs = { config_name = "g2crsb90d_finemanip_install_bearing_shaft_seat5mm" }

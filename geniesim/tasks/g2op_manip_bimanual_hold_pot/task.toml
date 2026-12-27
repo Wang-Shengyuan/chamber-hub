@@ -8,4 +8,5 @@ description = "bimanual hold pot"
 episode_space = { kind = "finite", count = 20 }
 
 [metadata.chamber.world]
+max_steps = 1800
 adapter_kwargs = { config_name = "g2op_manip_bimanual_hold_pot" }

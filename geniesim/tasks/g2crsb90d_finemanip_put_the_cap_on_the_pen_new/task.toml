@@ -8,4 +8,5 @@ description = "put the cap on the pen new"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 2100
 adapter_kwargs = { config_name = "g2crsb90d_finemanip_put_the_cap_on_the_pen_new" }

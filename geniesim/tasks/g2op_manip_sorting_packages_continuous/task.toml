@@ -8,4 +8,5 @@ description = "sorting packages continuous"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 6000
 adapter_kwargs = { config_name = "g2op_manip_sorting_packages_continuous" }

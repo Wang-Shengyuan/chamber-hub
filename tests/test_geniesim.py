@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import sys
 from pathlib import Path
 
@@ -54,6 +55,25 @@ def test_geniesim_catalog():
 
 def test_hub_registry_is_current():
     assert json.loads((ROOT / "registry.json").read_text()) == build_registry(ROOT)
+
+
+def test_native_stage_horizons():
+    horizon = runpy.run_path(str(SUITE / "generate_tasks.py"))["horizon"]
+
+    def stage(n):
+        return {"ActionSetWaitAny": [{"Pick": "obj"}, {"StepOut": n}]}
+
+    sequence = {"ActionList": [stage(900), stage(1200), stage(4800)]}
+    assert horizon(sequence) == 6900
+    assert horizon({"ActionSetWaitAny": [sequence, {"StepOut": 6000}]}) == 6000
+    for name, expected in {
+        "g2op_if_pick_block_color": 400,
+        "g2op_spatial_stack_bowls": 1500,
+        "g2crsbwuji_dexmanip_stack_bowls": 2400,
+        "g2crsb90d_wbc_clean_the_blackboard": 6000,
+        "g2crsb90d_wbc_transport_cartons_to_table": 15600,
+    }.items():
+        assert native_world_config(SUITE / "tasks" / name)["max_steps"] == expected
 
 
 @pytest.mark.parametrize("task", WUJI)

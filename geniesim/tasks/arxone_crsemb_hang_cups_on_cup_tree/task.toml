@@ -8,4 +8,5 @@ description = "hang cups on cup tree"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 1200
 adapter_kwargs = { config_name = "arxone_crsemb_hang_cups_on_cup_tree" }

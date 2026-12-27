@@ -8,4 +8,5 @@ description = "pack in supermarket"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 800
 adapter_kwargs = { config_name = "g1op_s2r_pack_in_supermarket" }

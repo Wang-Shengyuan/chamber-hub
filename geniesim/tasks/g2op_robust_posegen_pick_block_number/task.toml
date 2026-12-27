@@ -8,4 +8,5 @@ description = "posegen pick block number"
 episode_space = { kind = "finite", count = 107 }
 
 [metadata.chamber.world]
+max_steps = 400
 adapter_kwargs = { config_name = "g2op_robust_posegen_pick_block_number" }

@@ -5,11 +5,12 @@ provides 65 tasks in 73 registered configurations. All 73 are included.
 The eight FR3 variants share their source tasks with other robots.
 The adapter uses live Isaac simulation and the official manual joint-control API.
 Raw joint control needs no policy weights, demonstrations or planner environment.
-For `-a vlm-tools`, install the pinned SDK's cuRobo planner with
-`bash scripts/install.sh planner` in the RUABench checkout, or build the image
-with `--build-arg WITH_PLANNER=1`. The adapter detects
+The default image installs the pinned SDK's cuRobo planner for `-a vlm-tools`.
+Use `--build-arg WITH_PLANNER=0` only for joint control. The adapter detects
 `$RUABENCH_ROOT/.venv-planner/bin/python`. Set `RUABENCH_PLANNER_PYTHON` for a
-different planner interpreter. The SDK starts IK on the first EE command.
+different planner interpreter. The first `move_eef` checks that this interpreter
+can import cuRobo before starting IK. An unreachable target rejected before motion costs
+zero control steps and can be corrected in the same episode.
 
 ## Setup
 
@@ -30,6 +31,7 @@ git clone https://github.com/RLinf/RUABench "$RUABENCH_ROOT"
   cd "$RUABENCH_ROOT"
   git checkout 9c16f6705de67b7158529cf4c1173cfdc70cc189
   bash scripts/install.sh isaac
+  bash scripts/install.sh planner  # required for vlm-tools move_eef
   bash scripts/download_assets.sh --dir "$RUABENCH_USD_ASSETS"
 )
 export WORLD_PYTHON="$RUABENCH_ROOT/.venv-isaac/bin/python"
@@ -69,11 +71,13 @@ used here contains 9,342 files. Respect the bundled third-party asset licenses.
   presets low (1/8 speed), medium (1/4) and realtime (1×). Simulation
   continues during inference in these modes. These are seeded SDK episodes,
   outside the frozen-layout leaderboard protocol.
-* Each step returns RUABench's sparse reward and termination flags. Verification
+* Each step returns RUABench's sparse reward and termination flags. The adapter
+  counts executed SDK control actions. On termination or early submission it
+  calls `finish()` once and caches the final SDK result. Verification
   reports binary `success`, the official 0–100 milestone `raw_score` (also
   `score`), and `reward` equal to 1 on success or the clipped fraction
   `raw_score / 100` otherwise. The step budget converts the
-  upstream physics deadline to control calls.
+  upstream physics deadline to control steps.
 
 ## Complete inventory
 

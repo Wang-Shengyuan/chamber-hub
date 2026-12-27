@@ -1,4 +1,4 @@
-"""Chamber native world for the RoboCasa 1.0 kitchen registry."""
+"""Chamber native world for the RoboCasa 1.0.1 kitchen registry."""
 
 import os
 from contextlib import contextmanager, nullcontext
@@ -35,6 +35,9 @@ class KitchenWorld:
         os.environ.setdefault("MUJOCO_GL", "egl")
         import robocasa.models
         from robosuite import macros
+
+        if robocasa.__version__ != "1.0.1":
+            raise RuntimeError(f"Expected RoboCasa 1.0.1, found {robocasa.__version__}")
 
         # RoboCasa resolves several asset paths at import time. Use one shared
         # package symlink instead of changing module globals between episodes.

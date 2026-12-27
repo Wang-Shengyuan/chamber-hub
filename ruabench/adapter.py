@@ -3,9 +3,10 @@
 import multiprocessing
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -93,6 +94,27 @@ def _planner_options():
     return {"planner_python": path, "enable_planner": True} if path else {}
 
 
+@cache
+def _require_planner(python):
+    """Check the SDK's separate interpreter once, without starting Isaac or IK."""
+    message = (
+        "move_eef requires the RUABench cuRobo planner. Run "
+        "'bash scripts/install.sh planner' in RUABENCH_ROOT or set "
+        "RUABENCH_PLANNER_PYTHON to the planner interpreter."
+    )
+    if not python or not Path(python).is_file() or not os.access(python, os.X_OK):
+        raise RuntimeError(message)
+    try:
+        subprocess.run(
+            [python, "-P", "-c", "import curobo"],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(message) from exc
+
+
 def _tool_chunk(env, payload, submit):
     """Translate only tool payloads, inside the SDK process that owns the robots."""
     from omegaconf import OmegaConf
@@ -123,6 +145,23 @@ def _tool_chunk(env, payload, submit):
         return submit(env, payload)
 
 
+def _recover_ik(env, slot, key):
+    """Only a cancelled, unapplied manual action can be retried safely."""
+    actions = slot.actions
+    if (
+        key is None
+        or not slot.active
+        or not slot.valid
+        or actions.error_code != "ik_no_solution"
+        or env._action_records.get(key)
+    ):
+        return False
+    # The SDK has cancelled the chunk and retained the grip. Acknowledge
+    # the rejection just as its interactive bridge does, before invalidation.
+    actions.error = actions.error_code = None
+    return True
+
+
 def _sensor_worker(*args, render, **kwargs):
     """Read the actual camera poses in the SDK process that owns the renderer."""
     from ruabench.core.types import Pose
@@ -132,13 +171,28 @@ def _sensor_worker(*args, render, **kwargs):
     cls = environment.RUABenchEnvironment
     observe = cls.observe
     submit = cls._submit_chunk
+    handle_error = cls._handle_action_error
+    pending_key = None
+    rejected = False
 
     def route(env, payload):
+        nonlocal pending_key, rejected
+        pending_key, rejected = None, False
         if isinstance(payload, dict) and payload.pop("_chamber_tool", False):
-            return _tool_chunk(env, payload, submit)
+            keys, size = _tool_chunk(env, payload, submit)
+            pending_key = keys[0]
+            return keys, size
         return submit(env, payload)
 
+    def action_error(env, slot):
+        nonlocal rejected
+        if _recover_ik(env, slot, pending_key):
+            rejected = True
+        else:
+            handle_error(env, slot)
+
     def calibrated(env, **options):
+        nonlocal pending_key, rejected
         if render.value:
             obs = observe(env, **options)
         else:
@@ -147,6 +201,10 @@ def _sensor_worker(*args, render, **kwargs):
             with patch.object(env, "renderer", None):
                 obs = observe(env, **options)
         slot = env.slots[0]
+        # A post-physics IK reply can arrive after the last error callback.
+        if rejected or _recover_ik(env, slot, pending_key):
+            obs["ik_rejected"] = True
+        pending_key, rejected = None, False
         robots = slot.world.robots
         for name, robot in robots.items():
             state = obs["proprio"]
@@ -176,6 +234,7 @@ def _sensor_worker(*args, render, **kwargs):
     with (
         patch.object(cls, "observe", calibrated),
         patch.object(cls, "_submit_chunk", route),
+        patch.object(cls, "_handle_action_error", action_error),
     ):
         return environment._environment_worker(*args, **kwargs)
 
@@ -222,7 +281,7 @@ class RUABenchWorld:
             **_planner_options(),
         )
         motion = config.environment.robot.motion
-        self.has_planner = bool(motion.python and motion.device)
+        self.planner_python = motion.python if motion.device else None
         arms = config.environment.robot.arms
         self.arms = arms
         if set(arms) == {"right", "left"}:
@@ -332,10 +391,11 @@ class RUABenchWorld:
 
     def reset(self, seed=0, options=None):
         self.tool_grips = {}
-        obs, self.info = self.env.reset(seeds=[int(seed)])
+        obs, info = self.env.reset(seeds=[int(seed)])
+        self.final_info = None
         self._limits(self.env.action_spec)
         self.steps = 0
-        actual = int(self.info["seed"][0])
+        actual = int(info["seed"][0])
         return dict(
             self._observe(obs),
             info={"seed": actual, "actual_seed": actual, "mode": self.mode},
@@ -403,9 +463,7 @@ class RUABenchWorld:
         return self._send(payload, render)
 
     def tool_capabilities(self):
-        tools = ["wait_steps"]
-        if getattr(self, "has_planner", True):
-            tools.append("move_eef")
+        tools = ["wait_steps", "move_eef"]
         if all(arm.gripper_max_width_m is None for arm in self.arms.values()):
             tools.append("set_hand")
         return tools
@@ -413,9 +471,12 @@ class RUABenchWorld:
     def execute_command(self, name, args, limit):
         from chamber.rollout.harnesses.tool_motion import hand_targets
 
+        if name == "move_eef":
+            _require_planner(self.planner_python)
         spec = self.action_space_info()
         commands = {}
         hands = {}
+        grips = {}
         for side in self.arms:
             public = side if len(self.arms) > 1 else "arm"
             grip = spec["robot_spec"]["arms"][public]["gripper"]
@@ -444,8 +505,10 @@ class RUABenchWorld:
                 kind = "hand_abs"
             if kind == "hand_abs" or (goal and "gripper" in goal):
                 targets = values if kind == "hand_abs" else hand_targets(grip, goal)
-                self.tool_grips[public] = np.atleast_1d(targets)
-            fingers = self.tool_grips.get(public, state["gripper_position"])
+                grips[public] = np.atleast_1d(targets)
+            fingers = grips.get(
+                public, self.tool_grips.get(public, state["gripper_position"])
+            )
             if "dof" in grip:
                 key = f"{public}_gripper" if len(self.arms) > 1 else "gripper"
                 field = next(f for f in spec["fields"] if f["name"] == key)
@@ -466,32 +529,61 @@ class RUABenchWorld:
         payload = (
             {"arms": commands} if len(self.arms) > 1 else next(iter(commands.values()))
         )
-        for _ in range(min(limit, args.get("steps", 1))):
-            yield self._send(dict(payload, _chamber_tool=True), False)
-        if hands:
+        remaining = min(limit, args.get("steps", 1))
+        while remaining > 0:
+            result = self._send(dict(payload, _chamber_tool=True), False)
+            applied = result[-1]["applied_steps"]
+            if applied and not hands:
+                self.tool_grips.update(grips)
+            yield result
+            if result[2] or result[3] or not applied:
+                return
+            remaining -= applied
+            limit -= applied
+        if hands and limit > 0:
             payload = (
                 {"arms": hands} if len(self.arms) > 1 else next(iter(hands.values()))
             )
-            yield self._send(dict(payload, _chamber_tool=True), False)
+            result = self._send(dict(payload, _chamber_tool=True), False)
+            if result[-1]["applied_steps"]:
+                self.tool_grips.update(grips)
+            yield result
 
     def _send(self, payload, render):
+        from chamber.rollout.wire import InvalidActionError
+
+        if self.final_info is not None:
+            raise RuntimeError("Episode finished. Reset before submitting actions.")
         self.capture.value = render
         try:
-            obs, reward, done, timeout, self.info = self.env.step(payload)
+            obs, reward, done, timeout, info = self.env.step(payload)
         finally:
             self.capture.value = True
-        self.steps += 1
+        applied = int(info["chunk"]["executed_actions"][0])
+        self.steps += applied
+        if done[0] or timeout[0]:
+            self._finish()
+            info = self.final_info
+        elif not applied:
+            if obs.get("ik_rejected"):
+                raise InvalidActionError("EEF target has no accepted IK solution")
+            raise RuntimeError("RUABench returned no executed action or rejection")
         return (
             self._observe(obs),
             float(reward[0]),
             bool(done[0]),
             bool(timeout[0]),
-            self.grade(),
+            {"success": bool(info["success"][0]), "applied_steps": applied},
         )
 
+    def _finish(self):
+        if self.final_info is None:
+            self.final_info = self.env.finish()[-1]
+
     def grade(self):
-        success = bool(self.info["success"][0])
-        score = float(self.info["score"][0])
+        self._finish()
+        success = bool(self.final_info["success"][0])
+        score = float(self.final_info["score"][0])
         reward = 1.0 if success else float(np.clip(score / 100, 0, 1))
         return {
             "success": success,

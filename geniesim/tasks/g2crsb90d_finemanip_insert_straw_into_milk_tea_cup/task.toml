@@ -8,4 +8,5 @@ description = "insert straw into milk tea cup"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 900
 adapter_kwargs = { config_name = "g2crsb90d_finemanip_insert_straw_into_milk_tea_cup" }

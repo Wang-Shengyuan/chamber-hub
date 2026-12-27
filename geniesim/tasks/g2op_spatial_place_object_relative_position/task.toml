@@ -8,4 +8,5 @@ description = "place object relative position"
 episode_space = { kind = "finite", count = 30 }
 
 [metadata.chamber.world]
+max_steps = 900
 adapter_kwargs = { config_name = "g2op_spatial_place_object_relative_position" }

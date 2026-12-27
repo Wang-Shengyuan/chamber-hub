@@ -8,4 +8,5 @@ description = "stack bowls"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 2400
 adapter_kwargs = { config_name = "g2crsbwuji_dexmanip_stack_bowls" }

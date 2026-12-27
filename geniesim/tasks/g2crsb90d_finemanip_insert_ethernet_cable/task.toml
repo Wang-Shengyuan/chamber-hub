@@ -8,4 +8,5 @@ description = "insert ethernet cable"
 episode_space = { kind = "finite", count = 10 }
 
 [metadata.chamber.world]
+max_steps = 1200
 adapter_kwargs = { config_name = "g2crsb90d_finemanip_insert_ethernet_cable" }

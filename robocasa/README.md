@@ -1,6 +1,6 @@
 # RoboCasa kitchens
 
-This suite exposes 370 registered environments from [RoboCasa v1.0](https://github.com/robocasa/robocasa/tree/v1.0).
+This suite exposes 370 registered environments from [RoboCasa 1.0.1](https://github.com/robocasa/robocasa/tree/8471065f52d088a0070d310c0d6ed599d099089e).
 There are **365 distinct tasks** (65 atomic and 300 composite), plus five
 runnable atomic parent classes. Their default behaviors duplicate OpenDrawer
 (ManipulateDrawer), TurnOnSinkFaucet (ManipulateSinkFaucet), TurnOnStove
@@ -18,23 +18,21 @@ are needed.
 ## Multi-task evaluation
 
 Select `--tag leaderboard_50` for the [leaderboard](https://robocasa.ai/leaderboard).
-The [upstream TARGET_TASKS](https://github.com/robocasa/robocasa/blob/main/robocasa/utils/dataset_registry.py)
+The [upstream TARGET_TASKS](https://github.com/robocasa/robocasa/blob/8471065f52d088a0070d310c0d6ed599d099089e/robocasa/utils/dataset_registry.py)
 define 18 atomic seen, 16 composite seen and 16 composite unseen tasks.
 Average the 50 task success rates equally. The adapter passes
 `split="pretrain"` to create_env by default. Set `adapter_kwargs.split`
 to `"target"` or `"all"` for other kitchen distributions.
 
-The reference image still pins [1.0.0](https://github.com/robocasa/robocasa/blob/v1.0/robocasa/utils/dataset_registry.py).
-The 50 target task files use the [1.0.1 leaderboard](https://github.com/robocasa-benchmark/leaderboard)
-step limits (50% longer), enforced by Chamber even with the pinned image.
-Other environments retain their 1.0.0 limits. The generator handles both
-registry versions without applying the increase twice. Matching horizons
-alone does not establish simulator version parity.
+The simulator and task horizons follow the [1.0.1 leaderboard](https://github.com/robocasa-benchmark/leaderboard).
+In `PrepareCoffee`, the mug must already be under the dispenser when the
+machine first turns on. The image build tests both orders against the native
+checker. Blind agent sessions keep live success and reward private.
 
 ## Runtime
 
 Build the reference image from this directory with
-`docker build -t chamber-robocasa:1.0 .` on an NVIDIA Linux host. For a local
+`docker build -t chamber-robocasa:1.0.1 .` on an NVIDIA Linux host. For a local
 worker use Python 3.12 with the sources and dependencies pinned in the
 [Dockerfile](Dockerfile). The PyPI robosuite 1.5.2 wheel lacks the constructor
 option used by RoboCasa. Keep the two upstream source roots on PYTHONPATH.

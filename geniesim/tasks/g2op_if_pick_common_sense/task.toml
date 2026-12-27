@@ -8,4 +8,5 @@ description = "pick common sense"
 episode_space = { kind = "finite", count = 100 }
 
 [metadata.chamber.world]
+max_steps = 400
 adapter_kwargs = { config_name = "g2op_if_pick_common_sense" }
