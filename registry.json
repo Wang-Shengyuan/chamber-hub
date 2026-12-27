@@ -2,7 +2,7 @@
   {
     "name": "geniesim",
     "version": "4.0",
-    "description": "Genie Sim / RoboColiseum, native Isaac rule-tree tasks",
+    "description": "Genie Sim / RoboColiseum with native Isaac, libuipc, Newton and MuJoCo evaluation",
     "git_url": "https://github.com/tsinghua-fib-lab/chamber-hub.git",
     "path": "geniesim",
     "tasks": [
@@ -175,12 +175,28 @@
         "path": "geniesim/tasks/g2crsb90d_wbc_transport_cartons_to_table"
       },
       {
+        "name": "g2crsbwuji_dexmanip_cloth_hanger",
+        "path": "geniesim/tasks/g2crsbwuji_dexmanip_cloth_hanger"
+      },
+      {
         "name": "g2crsbwuji_dexmanip_cover_cup_lid",
         "path": "geniesim/tasks/g2crsbwuji_dexmanip_cover_cup_lid"
       },
       {
+        "name": "g2crsbwuji_dexmanip_drawstring_bag",
+        "path": "geniesim/tasks/g2crsbwuji_dexmanip_drawstring_bag"
+      },
+      {
+        "name": "g2crsbwuji_dexmanip_fold_cloth",
+        "path": "geniesim/tasks/g2crsbwuji_dexmanip_fold_cloth"
+      },
+      {
         "name": "g2crsbwuji_dexmanip_pick_up_a_package",
         "path": "geniesim/tasks/g2crsbwuji_dexmanip_pick_up_a_package"
+      },
+      {
+        "name": "g2crsbwuji_dexmanip_rubik_cube_solve",
+        "path": "geniesim/tasks/g2crsbwuji_dexmanip_rubik_cube_solve"
       },
       {
         "name": "g2crsbwuji_dexmanip_stack_bowls",
@@ -193,6 +209,10 @@
       {
         "name": "g2crsbwuji_dexmanip_take_the_scissors",
         "path": "geniesim/tasks/g2crsbwuji_dexmanip_take_the_scissors"
+      },
+      {
+        "name": "g2crsbwuji_dexmanip_wok_flip",
+        "path": "geniesim/tasks/g2crsbwuji_dexmanip_wok_flip"
       },
       {
         "name": "g2op_crsemb_hang_cups_on_cup_tree",

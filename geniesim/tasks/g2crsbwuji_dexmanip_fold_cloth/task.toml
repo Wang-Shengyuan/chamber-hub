@@ -1,0 +1,12 @@
+schema_version = "1.1"
+
+[task]
+name = "geniesim/g2crsbwuji_dexmanip_fold_cloth"
+description = "fold cloth"
+
+[metadata.chamber]
+episode_space = { kind = "finite", count = 10 }
+
+[metadata.chamber.world]
+max_steps = 2400
+adapter_kwargs = { config_name = "g2crsbwuji_dexmanip_fold_cloth", backend = "libuipc" }

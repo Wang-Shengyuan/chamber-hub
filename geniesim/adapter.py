@@ -13,7 +13,7 @@ import numpy as np
 SIDES = ("left", "right")
 
 
-def _boot(config_name):
+def _environment():
     root = Path(os.environ["CHAMBER_ASSET_GENIESIM_SOURCE"])
     assets = Path(os.environ["CHAMBER_ASSET_GENIESIM_ASSETS"])
     if cache := os.getenv("CHAMBER_ASSET_GENIESIM_KIT_CACHE"):
@@ -41,6 +41,11 @@ def _boot(config_name):
         OMNICLIENT_HUB_EXE="",
         ROS_LOCALHOST_ONLY="1",
     )
+    return root, assets
+
+
+def _boot(config_name):
+    _environment()
     from geniesim_benchmark.utils import system_utils
 
     config = Path(system_utils.config_path()) / f"{config_name}.yaml"
@@ -450,5 +455,9 @@ class World:
         self.app.simulation_app.close()
 
 
-def make_world(config_name):
+def make_world(config_name, backend="isaac"):
+    if backend != "isaac":
+        from wuji import WujiWorld
+
+        return WujiWorld(config_name, backend, *_environment())
     return World(config_name)

@@ -1,31 +1,30 @@
 # Genie Sim 4 / RoboColiseum
 
 The [pinned upstream checkout](https://github.com/AgibotTech/genie_sim/tree/ae14ebbae2ddaef81ad304ae8ec702c56c105a95)
-contains 161 published task configurations. This dataset exposes 131 Isaac
-tasks with native ADER checkers, comprising 6,602 finite episodes across
-2,849 task-layout pairs. Within each task, seeds enumerate numeric layout
-directories in order, then the problems in each layout. The episode count
-includes every problem and wraps modulo that count.
+contains 161 published task configurations. The catalog includes **136 tasks
+and 6,652 episodes**. It covers all 128 RoboColiseum tasks (Season I 78/78,
+Season II 50/50) and eight G1 simulation tasks. The five non-PhysX Wuji
+tasks are experimental pending end-to-end GPU verification.
+
+The 131 Isaac tasks enumerate numeric layout directories in order, then
+the problems in each layout. The other five each select one of ten upstream
+instances. Seeds wrap modulo the task's episode count.
 
 | Included family | Tasks |
 | --- | ---: |
 | Instruction following | 10 |
 | Manipulation | 10 |
 | Spatial | 8 |
-| Dexterous manipulation | 5 |
+| Dexterous manipulation | 10 |
 | Fine manipulation | 8 |
 | Whole-body control | 8 |
 | Cross-embodiment | 24 |
 | Robustness | 50 |
 | G1 sim-to-real | 8 |
 
-All 131 configurations set `enable_ros: false`. The image supplies ROS
-libraries but no ROS daemon or policy server is needed. The eight G1
-sim-to-real tasks run the simulation side only. The other 30 configurations
-comprise 25 unscored Sandbox tasks and five tasks using different runtimes.
-Cloth hanger, drawstring bag and fold cloth require libuipc. Wok flip uses
-Newton. The MuJoCo Rubik's cube package also lacks the README required by
-its manifest. These five lack the Isaac problems/scene interface used here.
+The image supplies ROS libraries. No ROS daemon or policy server is needed.
+The eight G1 sim-to-real tasks run the simulation side only.
+The remaining 25 published configurations are unscored Sandbox tasks.
 Templates, teleoperation and an underscore-prefixed draft are outside the 161.
 
 ## Setup
@@ -47,16 +46,24 @@ export CHAMBER_ASSET_GENIESIM_SOURCE="$STORE/source"
 export CHAMBER_ASSET_GENIESIM_ASSETS="$STORE/assets"
 git clone https://github.com/AgibotTech/genie_sim.git "$CHAMBER_ASSET_GENIESIM_SOURCE"
 git -C "$CHAMBER_ASSET_GENIESIM_SOURCE" checkout --detach ae14ebbae2ddaef81ad304ae8ec702c56c105a95
+git -C "$CHAMBER_ASSET_GENIESIM_SOURCE" -c 'url.https://github.com/.insteadOf=git@github.com:' \
+  submodule update --init -- source/geniesim_ros/src/ros_ws/src/genie_sim_robot_model
 python prepare.py
 python prepare.py --verify-only
 ```
 
 [prepare.py](prepare.py) uses the upstream downloader for 5,843 files from
 [GenieSimAssets](https://huggingface.co/datasets/agibot-world/GenieSimAssets/tree/12f41e388a953cc2aeb0fe5b8eb516750c8321d9).
-The upstream index targets an older checkout. Nine of the 131 configs
+The robot submodule provides the xacro and meshes used to assemble the
+libuipc and Newton scenes. The checkout pins it at
+`fb6de335f6a293605204a17608cf0b22b1fef6de`. Existing installations need
+the submodule command and another run of `prepare.py`.
+
+The upstream index targets an older checkout. Nine of the 131 Isaac configs
 (including all eight G1 sim-to-real configs) are absent from that selection.
-[supplement.json](supplement.json) pins 147 more files by name, size and SHA-256
-from asset revision `34e5a838eaf4a1fa69d947c395bc8f44bc0cda56`. Both sets are
+[supplement.json](supplement.json) pins 148 more files by name, size and SHA-256
+from asset revision `34e5a838eaf4a1fa69d947c395bc8f44bc0cda56`, including
+the README required by the native Rubik package manifest. All 5,991 files are
 verified locally, including files already present. Set `HF_ENDPOINT` to an
 accessible Hugging Face mirror if needed. Preserve hard links when copying
 the cache. The verified tree uses about 16 GiB on disk.
@@ -105,23 +112,50 @@ target per arm. The world itself supports multi-joint hands and whole-body
 tasks. Consult the returned action fields for ordering and per-arm widths.
 Mobile-base targets are deltas relative to the start of the chunk.
 
+## Wuji physics backends
+
+The following tasks use the prefix `g2crsbwuji_dexmanip_`. The OCI image's
+Python 3.12 runs the native solver. A separate Isaac Sim process renders
+frozen snapshots. The Chamber worker accepts repeated resets and rebuilds
+the solver and renderer for each episode in private scratch.
+
+| Task suffix | Physics and action timing | Native grading |
+| --- | --- | --- |
+| `cloth_hanger`, `drawstring_bag`, `fold_cloth` | libuipc, two 60 Hz ticks per action, 2,400 actions | ADER on the initial state, every tenth tick and the final state |
+| `wok_flip` | Newton MJWarp + XPBD, one 60 Hz tick per action, 600 actions | Stable lift and food toss, with the native drop failure check |
+| `rubik_cube_solve` | MuJoCo 3.12, 1 ms ticks, speed-limited 30 Hz waypoints, 60 simulated seconds | Pick up, turn and solve on the ranked two-turn catalog |
+
+Actions and proprioception contain 54 absolute joint angles in radians.
+Each side contributes seven arm and twenty hand joints, left side first.
+Within a hand the order is thumb, index, middle, ring, pinky, with joints
+1–4 per finger. The waist and head stay fixed. The renderer uses the
+mounted camera transforms and rectified pinhole intrinsics for RGB and
+depth. Head images are 640×400. Wrist images are 960×768 for libuipc
+and Newton and 1280×1056 for MuJoCo.
+
 ## Observations and grading
 
-Kit runs on the main thread and pauses physics between requests. Each
+Physics pauses between requests. Each
 submitted action chunk counts as one policy dispatch for upstream budget
 monitors. The public snapshot exposes aligned RGB and axial depth in metres,
 OpenCV camera-to-world calibration, joint positions, grippers and world-frame
 end-effector poses in XYZ + WXYZ order. Zero depth denotes invalid pixels.
 
-The verifier evaluates the final frame with the native task tree.
+The verifier uses the native task tree or DexHand 2 evaluation report.
 Success follows the official E2E flag. Raw score is mean native step progress
 and reward is one on success, otherwise that progress. No object poses or
 checker state are supplied to the agent.
 
 The inventory audit checked problem counts against instructions, nonempty
 action trees, score layouts, robot profiles and direct scene references for
-all 131 tasks. Live reset, step and grade tests sampled nine tasks across
+all 131 Isaac tasks. Live reset, step and grade tests sampled nine tasks across
 all eight robot configuration files. They do not certify every USD
 composition, seed or successful solve.
 In particular, the popcorn scene reached reset, step and grade but emitted
 PhysX contact memory warnings. Its contact fidelity remains unverified.
+
+For the five additional tasks, CPU-only OCI checks covered scene assembly,
+asset and robot bindings, and MuJoCo stepping and grading on all ten layouts.
+RTX output, CUDA solver steps and repeated end-to-end resets remain unverified.
+From a full Hub checkout, run `python tests/geniesim_oci.py 0` with an idle
+GPU index to check the five tasks and the original Isaac stack-bowls task.

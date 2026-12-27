@@ -1,11 +1,11 @@
 # Chamber Hub
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Benchmarks](https://img.shields.io/badge/Benchmarks-13%20suites%20%2F%202%2C433%20tasks-brightgreen.svg)](registry.json)
+[![Benchmarks](https://img.shields.io/badge/Benchmarks-13%20suites%20%2F%202%2C438%20tasks-brightgreen.svg)](registry.json)
 
 Official decoupled benchmark registry for
 [Chamber](https://github.com/tsinghua-fib-lab/chamber): **13 embodied
-benchmarks, 18 dataset suites, and 2,433 interactive tasks** with official
+benchmarks, 18 dataset suites, and 2,438 interactive tasks** with official
 simulator adapters, setup guides, and native verifiers.
 
 > **Active Development — Issues & New Benchmarks Welcome!**
@@ -50,7 +50,7 @@ to restore the public catalog or `export CHAMBER_REGISTRY=""` to disable Hub loo
 ## Choose a benchmark
 
 The [registry](registry.json) contains **13 benchmarks, 18 dataset names and
-2,433 distinct task paths**. Counts below refer to task directories. Episodes
+2,438 distinct task paths**. Counts below refer to task directories. Episodes
 can vary by seed, layout or perturbation.
 
 > **GPU Hardware Requirement:** Benchmarks marked **RTX GPU (RT Cores)** use
@@ -72,7 +72,7 @@ can vary by seed, layout or perturbation.
 | [Mind2Act](mind2act/README.md) | `-d mind2act@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 24 |
 | [RUA-Bench](ruabench/README.md) | `-d ruabench@0.2.0` | Isaac Sim 5.1 + Isaac Lab 2.3 | **RTX GPU (RT Cores)** | 73 |
 | [RoboWild](robowild/README.md) | `-d robowild@1.0` | Isaac Sim 6.0.1 + Newton | **RTX GPU (RT Cores)** | 341 |
-| [Genie Sim 4](geniesim/README.md) | `-d geniesim@4.0` | Isaac Sim 6.2 | **RTX GPU (RT Cores)** | 131 |
+| [Genie Sim 4](geniesim/README.md) | `-d geniesim@4.0` | Isaac Sim 6.2, libuipc, Newton, MuJoCo | **RTX GPU (RT Cores)** | 136 |
 | [RoboLab120](robolab120/README.md) | `-d robolab120@0.3.3` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 120 |
 | [InstructMove](instructmove/README.md) | `-d instructmove@1.0` | Isaac Sim 5.1 | **RTX GPU (RT Cores)** | 9 |
 
@@ -98,7 +98,10 @@ chamber run -d robotwin@2.0 -t robotwin-lift-pot --mode rl --sandbox local \
   --world-python "$CHAMBER_WORLD_PYTHON" --workers 1 -a random -k 4
 ```
 
-**Daemonless OCI.** On a Linux NVIDIA host, locate the cached directory with
+**Daemonless OCI.** Genie Sim lists all 128 RoboColiseum tasks (Season I
+78/78 and Season II 50/50) plus eight G1 simulation tasks. The five new
+Wuji configurations still need end-to-end RTX validation.
+On a Linux NVIDIA host, locate the cached directory with
 `chamber datasets pull geniesim@4.0`. Follow the [Genie Sim setup](geniesim/README.md#setup)
 from that directory to prepare the source and assets. The [manifest](geniesim/dataset.toml)
 pins the worker image. Keep the exported variables in your shell.

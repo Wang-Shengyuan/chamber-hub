@@ -1,7 +1,7 @@
 [dataset]
 name = "geniesim"
 version = "4.0"
-description = "Genie Sim / RoboColiseum, native Isaac rule-tree tasks"
+description = "Genie Sim / RoboColiseum with native Isaac, libuipc, Newton and MuJoCo evaluation"
 kind = "world"
 tasks = ["tasks/*"]
 

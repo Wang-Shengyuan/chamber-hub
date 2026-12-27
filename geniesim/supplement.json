@@ -4,6 +4,7 @@
   {"path":"background/common/laboratory_3/splat_7/splat_7.nurec","size":76251375,"sha256":"030b4ec4b27c35a7b87517eb9966cd5e6b409de5e81c793ccda62df53ae2836d"},
   {"path":"background/laboratory/laboratory_3/background.usda","size":15442,"sha256":"d58f4fd4611e12084e9bc0b88d53c399bedf55fc6d17854ea95f496340272bff"},
   {"path":"background/warehouse/warehouse_2/background_wbc_shutter.usda","size":372,"sha256":"ee29dca1b36de100716d8616a6da86b3cc20a040e63505ca93922a77b5eb470b"},
+  {"path":"mujoco/rubik_cube/README.md","size":3464,"sha256":"a9b110be157056ec073d2905a30e7ebac35707dbe5eb634229c223abb2672c07"},
   {"path":"objects/benchmark/apple/benchmark_apple_000/Aligned.usd","size":186414,"sha256":"ace952c11ca57595e3e73e4065c1345f1431150965bb40109d508fbbbfd35159"},
   {"path":"objects/benchmark/apple/benchmark_apple_000/Aligned.usda","size":1621,"sha256":"6f1ad3ac2efebd75b08c1415f0500507f7e756edb8207af59def0120f488b3ef"},
   {"path":"objects/benchmark/apple/benchmark_apple_000/description.py","size":391,"sha256":"cb30aec6b40ca64491c16004b871f5d18bd6cf2ea4927492c148f2e00593349a"},
