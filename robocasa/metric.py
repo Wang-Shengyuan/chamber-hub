@@ -18,10 +18,26 @@ TRIALS = DEFAULTS["episode_space"]["count"]
 def _splits(record):
     if "split" in record:
         yield record["split"]
-    for key in ("reset_info", "plan", "metadata", "chamber", "world", "adapter_kwargs"):
+    for key in (
+        "reset_info",
+        "protocol_fields",
+        "plan",
+        "metadata",
+        "chamber",
+        "world",
+        "adapter_kwargs",
+    ):
         nested = record.get(key)
         if isinstance(nested, dict):
             yield from _splits(nested)
+
+
+def _split(row):
+    splits = _splits(row)
+    split = next(splits, DEFAULTS["world"]["adapter_kwargs"]["split"])
+    if any(type(other) is not type(split) or other != split for other in splits):
+        raise ValueError(f"{row['task_id']}: conflicting splits")
+    return split
 
 
 def _trial(row):
@@ -55,10 +71,10 @@ def score(rows):
             name = "robocasa-" + name
         if name not in catalog:
             continue
-        if any(split != KITCHEN_SPLIT for split in _splits(row)):
+        trial = _trial(row)
+        if _split(row) != KITCHEN_SPLIT:
             excluded[f"kitchen split other than {KITCHEN_SPLIT}"] += 1
             continue
-        trial = _trial(row)
         if trial is None:
             excluded[f"seed outside [0, {TRIALS})"] += 1
             continue

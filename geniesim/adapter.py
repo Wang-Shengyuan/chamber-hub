@@ -404,7 +404,10 @@ class World(ToolControl):
 
     @_preserve_rng()
     def reset(self, seed, options=None):
-        return self._run(self._reset, *self.episodes[seed % len(self.episodes)])
+        layout_index = seed % len(self.episodes)
+        observation = self._run(self._reset, *self.episodes[layout_index])
+        observation["info"] = {"layout_index": layout_index}
+        return observation
 
     def _reset(self, instance, index):
         from geniesim_benchmark.benchmark.task_benchmark import get_hook_callbacks

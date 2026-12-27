@@ -120,12 +120,14 @@ class WujiWorld(ToolControl):
             directory = Path(resources.enter_context(tempfile.TemporaryDirectory()))
             self.sim = self.engine()
             resources.callback(self.sim.close)
-            self.sim.reset(self.config, seed % 10, directory, self.assets, self.ros)
+            layout_index = seed % 10
+            self.sim.reset(self.config, layout_index, directory, self.assets, self.ros)
             self.started = time.monotonic()
             self.dispatches = 0
             self.renderer = Renderer(self.app)
             resources.callback(self.renderer.close)
             result = self._observe()
+            result["info"] = {"layout_index": layout_index}
             self.resources = resources.pop_all()
             return result
 

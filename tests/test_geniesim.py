@@ -150,14 +150,15 @@ def test_early_submit_releases_eval_before_warm_reset(monkeypatch, adapter):
     )
     world._load = lambda instance: setattr(world, "instance", instance)
     world._run = lambda fn, *args: fn(*args)
-    world._observe = lambda raw: raw
+    world._observe = lambda raw: {"observation": raw}
     world._score = lambda: world.verdict.update(episode=env.active.index)
     world.spec = {"observation_spec": {}}
     before = random.getstate(), np.random.get_state()
     world.reset(0)
     env._placeholders["old"] = world.camera_cache["old"] = True
     assert world.grade()["episode"] == 0 and env.active is None
-    warm = world.reset(1)
+    warm = world.reset(3)
+    assert warm["info"]["layout_index"] == 1
     assert not world.camera_cache and world.grade()["episode"] == 1
     assert [(t.starts, t.updates) for t in trees] == [(1, 1), (1, 1)]
     world.instance = None
@@ -413,10 +414,17 @@ def test_wuji_reuses_kit_but_releases_each_episode(monkeypatch, tmp_path):
     monkeypatch.setattr(wuji, "start_kit", Kit)
     monkeypatch.setattr(wuji, "Renderer", Renderer)
     monkeypatch.setitem(wuji.ENGINES, "libuipc", Solver)
-    world = wuji.WujiWorld("test", "libuipc", tmp_path, tmp_path)
-    monkeypatch.setattr(world, "_observe", lambda: world.sim.directory)
-    first = world.reset(0)
-    second = world.reset(1)
+    world = wuji.WujiWorld(
+        "g2crsbwuji_dexmanip_fold_cloth", "libuipc", tmp_path, tmp_path
+    )
+    monkeypatch.setattr(world, "_observe", lambda: {"proprio": [0] * 54})
+    worker = AdapterHandler(world, max_steps=2400)
+    info = worker.reset(10)["info"]
+    assert info["requested_seed"] == 10
+    assert type(info["layout_index"]) is int and info["layout_index"] == 0
+    first = world.sim.directory
+    assert worker.reset(1)["info"]["layout_index"] == 1
+    second = world.sim.directory
     assert not first.exists() and second.exists()
     world.close()
     assert not second.exists()

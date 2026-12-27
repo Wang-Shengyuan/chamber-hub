@@ -1,0 +1,43 @@
+"""Exercise every Hub dataset's local worker environment without launching a simulator."""
+
+import json
+import os
+from pathlib import Path
+from string import Template
+
+import pytest
+from chamber.gpu.pool import GpuLease
+from chamber.rollout.worker_spec import WorkerSpec, subprocess_worker_factory
+from chamber.spec.resolve import resolve_task
+
+ROOT = Path(__file__).resolve().parents[1]
+DATASETS = json.loads((ROOT / "registry.json").read_text())
+CANARIES = {"OPENAI_API_KEY", "HF_TOKEN", "AWS_SECRET_ACCESS_KEY"}
+
+
+@pytest.mark.parametrize("dataset", DATASETS, ids=lambda dataset: dataset["name"])
+def test_worker_env_contract(dataset):
+    task = resolve_task(ROOT / dataset["tasks"][0]["path"])
+    assert task.meta.kind == "world"
+    runtime = task.runtime
+    paths = runtime.get("prepend_path", {})
+    overrides = runtime.get("env", {})
+    inputs = set(runtime.get("required_env", ()))
+    for entries in paths.values():
+        for entry in entries:
+            inputs.update(Template(entry).get_identifiers())
+
+    host = {key: f"/host/{key}" for key in inputs | paths.keys() | overrides.keys()}
+    host.update({key: f"canary-{key}" for key in CANARIES})
+    spec = WorkerSpec.from_task(task, sandbox="local")
+    lease = GpuLease("lease", "trial", "policy", (), 0)
+    worker = subprocess_worker_factory(base_env=host)(spec, lease, "worker")
+    env = worker.env
+    assert CANARIES.isdisjoint(env)
+    for key in inputs | overrides.keys():
+        assert env[key] == overrides.get(key, host[key])
+    for key, entries in paths.items():
+        expected = [Template(entry).substitute(host) for entry in entries]
+        actual = env[key].split(os.pathsep)
+        assert actual[: len(expected)] == expected
+        assert host[key] in actual

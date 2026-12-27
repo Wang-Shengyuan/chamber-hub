@@ -230,6 +230,7 @@ def test_robocasa_runtime_default_cannot_redefine_official_split(tmp_path):
         [
             episode(task.name, split="pretrain"),
             episode(task.name, False, split="target"),
+            episode(task.name, False, seed=1),
         ],
     )
     assert report["score"] == 1 and report["leaderboard_episodes"] == 1
@@ -237,12 +238,35 @@ def test_robocasa_runtime_default_cannot_redefine_official_split(tmp_path):
 
 @pytest.mark.parametrize(
     "evidence",
-    [{"trial_index": 50}, {"actual_seed": 50}, {"reset_info": {"actual_seed": 50}}],
+    [
+        {"trial_index": 50},
+        {"actual_seed": 50},
+        {"reset_info": {"actual_seed": 50}},
+        {"split": "target", "trial_index": 50},
+        {"split": "target", "seed": 50, "actual_seed": 0},
+    ],
 )
 def test_robocasa_conflicts_precede_diagnostic_exclusion(monkeypatch, evidence):
     score = load(monkeypatch, "metric", "robocasa").score
     with pytest.raises(ValueError, match="conflicting trial index"):
-        score([episode("OpenDrawer", seed=0, **evidence)])
+        score([episode("OpenDrawer", **evidence)])
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {"split": "target", "reset_info": {"split": "pretrain"}},
+        {"split": "pretrain", "protocol_fields": {"split": "target"}},
+        {
+            "reset_info": {"split": "target"},
+            "plan": {"world": {"adapter_kwargs": {"split": "pretrain"}}},
+        },
+    ],
+)
+def test_robocasa_rejects_conflicting_splits(monkeypatch, evidence):
+    score = load(monkeypatch, "metric", "robocasa").score
+    with pytest.raises(ValueError, match="conflicting split"):
+        score([episode("OpenDrawer", **evidence)])
 
 
 @pytest.mark.parametrize(
