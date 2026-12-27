@@ -1,6 +1,8 @@
 # Chamber Hub
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/tsinghua-fib-lab/chamber-hub?label=release)](https://github.com/tsinghua-fib-lab/chamber-hub/releases)
+[![Changelog](https://img.shields.io/badge/changelog-CHANGELOG.md-informational.svg)](CHANGELOG.md)
 [![Benchmarks](https://img.shields.io/badge/Benchmarks-13%20suites%20%2F%202%2C438%20tasks-brightgreen.svg)](registry.json)
 
 Official decoupled benchmark registry for
