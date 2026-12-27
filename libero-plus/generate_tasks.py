@@ -5,7 +5,8 @@ from pathlib import Path
 from adapter import AXES, suite_tasks
 
 ROOT = Path(__file__).resolve().parent
-SUITES = ("spatial", "object", "goal", "10")
+# Suite -> step limit of the OpenVLA LIBERO evaluation, also used by libero-pro.
+SUITES = {"spatial": 220, "object": 280, "goal": 300, "10": 520}
 
 
 def validate(benchmark, groups):
@@ -43,6 +44,7 @@ episode_space = {{ kind = "finite", count = {count} }}
 resources = {{ gpus = 1, vram_gb = 2.0 }}
 
 [metadata.chamber.world]
+max_steps = {SUITES[suffix]}
 adapter = "../../../adapter.py:make_world"
 adapter_kwargs = {{ suite = "libero_{suffix}", axis = "{axis}" }}
 observe = {{ cameras = ["agentview", "wrist"] }}

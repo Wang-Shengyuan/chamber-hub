@@ -38,6 +38,8 @@ followed by ten settling steps. Observations include agent and wrist cameras,
 end-effector pose and gripper joints. Each action contains seven values in
 `[-1, 1]` for translation, rotation and gripper (-1 opens, +1 closes).
 The binary grade comes from the simulator's `check_success()`.
+Episodes end after 220 (spatial), 280 (object), 300 (goal), 520 (10) or 400 (90)
+actions, the limits of the OpenVLA evaluation. Settling steps are not counted.
 
 ## Interactive resets and commands
 

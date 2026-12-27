@@ -12,6 +12,7 @@ episode_space = { kind = "finite", count = 383 }
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]
+max_steps = 520
 adapter = "../../../adapter.py:make_world"
 adapter_kwargs = { suite = "libero_10", axis = "language" }
 observe = { cameras = ["agentview", "wrist"] }

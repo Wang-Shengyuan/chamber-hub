@@ -7,6 +7,8 @@ from adapter import benchmarks
 
 ROOT = Path(__file__).resolve().parent
 SUITES = {"spatial": 10, "object": 10, "goal": 10, "10": 10, "90": 90}
+# Step limits of the OpenVLA LIBERO evaluation, also used by libero-pro.
+LIMITS = {"spatial": 220, "object": 280, "goal": 300, "10": 520, "90": 400}
 
 
 def write_suite(folder, suffix, count):
@@ -46,6 +48,7 @@ kind = "world"
 resources = {{ gpus = 1, vram_gb = 2.0 }}
 
 [metadata.chamber.world]
+max_steps = {LIMITS[suffix]}
 deps = {{ docker_image = "chamber-libero:1.0" }}
 adapter = "../../../adapter.py:make_world"
 adapter_kwargs = {{ suite = "{suite}", task_id = {i} }}

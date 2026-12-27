@@ -66,6 +66,7 @@ and noise parameters. The benchmark resolves the initial-state bank,
 including the new-object subdirectory. The
 [one-trial protocol](https://github.com/sylvestf/LIBERO-plus#-evaluation)
 uses state zero, followed here by ten uncounted open-gripper settling steps.
+Episodes end after 220 (spatial), 280 (object), 300 (goal) or 520 (10) actions.
 A warm worker replaces its scene at reset. Only the private reset info
 contains the row, suite, axis and seed. Use the reset observation's
 `instruction` for the current BDDL language, including paraphrases.
