@@ -306,6 +306,7 @@ def test_rua_sdk_order_and_public_arm_names(robot, dof, hands, sides):
 
 @pytest.mark.parametrize("width", [1, 20])
 def test_whole_body_hold_and_hand_vectors(tmp_path, monkeypatch, width):
+    monkeypatch.syspath_prepend(str(ROOT / "geniesim"))
     world = object.__new__(module("geniesim")["World"])
     world.conf = tmp_path
     world.bench = SimpleNamespace(args=SimpleNamespace(task_name="pick"))

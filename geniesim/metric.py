@@ -10,12 +10,13 @@ import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
-from runpy import run_path
 from statistics import fmean
 
-native_progress = run_path(str(Path(__file__).with_name("score_fields.py")))[
-    "native_progress"
-]
+if __package__:
+    from .score_fields import native_progress
+else:
+    from score_fields import native_progress
+
 NO_MONITOR = "no native PolicyDispatchBudget monitor"
 
 TRACKS = {
@@ -53,11 +54,11 @@ def _budget_preflight(rows, category):
         if native.get("valid") is False:
             excluded += 1
             continue
-        success = row.get("success", False)
-        e2e = native.get("E2E", int(success) if type(success) is bool else success)
         raw = row.get("raw_score")
         e2e, ader = native_progress(
-            e2e, native.get("STEPS", []), 0 if raw is None else raw
+            native,
+            success=row.get("success", False),
+            raw_score=0 if raw is None else raw,
         )
         weighted = native.get(field)
         if category == "policy" and track == "dexmanip" and weighted is None:
@@ -89,13 +90,16 @@ def _budget_preflight(rows, category):
 
 def score(rows, category="policy"):
     accepted, excluded, reason = _budget_preflight(rows, category)
-    fields = ("e2e", "ader") if reason else ("score", "e2e", "ader")
+    catalog = {p.parent.name for p in Path(__file__).parent.glob("tasks/*/task.toml")}
     groups = defaultdict(list)
     tasks = defaultdict(set)
+    unbudgeted = set()
     for task, track, e2e, ader, weighted in accepted:
         tasks[track].add(task)
         points = {"e2e": 100 * e2e, "ader": 100 * ader}
-        if reason is None:
+        if weighted is None:
+            unbudgeted.add(track)
+        else:
             points["score"] = 100 * weighted
         groups[track].append(points)
     warnings = []
@@ -105,11 +109,21 @@ def score(rows, category="policy"):
         "category": category,
         "excluded": excluded,
         "warnings": warnings,
-        "official_score_available": bool(accepted) and reason is None,
+        "official_score_available": False,
     }
-    if reason:
-        result.update(status="diagnostic_only", reason=reason)
     for season, tracks in TRACKS.items():
+        if not any(track in groups for track in tracks):
+            continue
+        complete = all(
+            len(tasks[track]) == expected and tasks[track] <= catalog
+            for track, expected in tracks.items()
+        )
+        available = complete and unbudgeted.isdisjoint(tracks)
+        result["official_score_available"] |= available
+        # Never average a subset of budget receipts in a diagnostic report.
+        fields = (
+            ("e2e", "ader") if reason and not available else ("score", "e2e", "ader")
+        )
         breakdown = {}
         for track, expected in tracks.items():
             if episodes := groups.get(track):
@@ -119,20 +133,26 @@ def score(rows, category="policy"):
                     "tasks": len(tasks[track]),
                     "expected": expected,
                 }
-        if not breakdown:
-            continue
         n = sum(v["tasks"] for v in breakdown.values())
         total = sum(tracks.values())
-        if n != total:
+        if not complete:
+            represented = sum(len(tasks[track] & catalog) for track in tracks)
             warnings.append(
-                f"Partial {season} coverage: {n}/{total} tasks. Means cover represented tracks and tasks only."
+                f"Partial {season} coverage: {represented}/{total} tasks. "
+                "Means cover represented tracks and tasks only."
             )
         result[season] = {
             **average(breakdown.values(), fields),
+            "official_score_available": available,
             "tasks": n,
             "expected": total,
             "by_track": breakdown,
         }
+    if reason:
+        if result["official_score_available"]:
+            warnings.append(reason)
+        else:
+            result.update(status="diagnostic_only", reason=reason)
     return result
 
 

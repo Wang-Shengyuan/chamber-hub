@@ -11,7 +11,7 @@ SPLITS = ("atomic_seen", "composite_seen", "composite_unseen")
 DEFAULTS = tomllib.loads(Path(__file__).with_name("dataset.toml").read_text())[
     "defaults"
 ]["chamber"]
-KITCHEN_SPLIT = DEFAULTS["world"]["adapter_kwargs"]["split"]
+KITCHEN_SPLIT = DEFAULTS["episode_space"]["official_fields"]["split"]
 TRIALS = DEFAULTS["episode_space"]["count"]
 
 
@@ -26,24 +26,19 @@ def _splits(record):
 
 def _trial(row):
     # The sampler uses the actual seed, never the finite-space slot modulo 50.
-    info = row.get("reset_info") or {}
     indices = set()
-    for source, keys in (
-        (row, ("trial_index", "actual_seed", "seed", "requested_seed")),
-        (info, ("trial_index", "seed")),
-    ):
-        for key in keys:
+    for source in (row, row.get("reset_info") or {}):
+        for key in ("trial_index", "actual_seed", "seed", "requested_seed"):
             value = source.get(key)
             if value is None:
                 continue
             if type(value) is not int:
                 raise ValueError(f"{row['task_id']}: invalid {key} {value!r}")
             indices.add(value)
-    if any(not 0 <= i < TRIALS for i in indices):
-        return None
     if len(indices) != 1:
         raise ValueError(f"{row['task_id']}: missing or conflicting trial index")
-    return indices.pop()
+    index = indices.pop()
+    return index if 0 <= index < TRIALS else None
 
 
 def score(rows):

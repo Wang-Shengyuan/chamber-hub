@@ -11,6 +11,8 @@ official_tags = ["leaderboard_50"]
 [defaults.chamber.episode_space]
 kind = "finite"
 count = 50
+official_fields = { split = "pretrain" }
+allow_diagnostic_out_of_range = true
 
 [runtime]
 graphics = "egl"

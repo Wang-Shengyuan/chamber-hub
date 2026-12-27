@@ -39,6 +39,7 @@ def execute(world, name, args, limit=100):
     "name", ["libero", "robocasa", "robotwin", "robodojo", "ruabench", "geniesim"]
 )
 def test_native_calibration_roundtrip(name, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / name))
     m = module(name)
     # Known GL camera at (1,2,3), identity orientation. Optical XYZ=(1,1,2).
     rgb = np.zeros((4, 6, 3), np.uint8)
@@ -610,6 +611,7 @@ def test_rua_sdk_base_conversion_and_mode_restore(monkeypatch):
 
 
 def load_genie(monkeypatch, name):
+    monkeypatch.syspath_prepend(str(ROOT / "geniesim"))
     spec = importlib.util.spec_from_file_location(
         name, ROOT / "geniesim" / (name + ".py")
     )

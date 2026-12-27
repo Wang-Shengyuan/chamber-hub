@@ -20,6 +20,7 @@ def _init_state(row):
     indices = set()
     for index in (
         info.get("init_state_idx"),
+        info.get("layout"),
         row.get("init_state_idx"),
         row.get("layout"),
     ):
@@ -45,12 +46,10 @@ def score(rows):
         suite = catalog.get(name)
         if not suite:
             continue
+        index = _init_state(row)
         ok = row.get("status", "ok") == "ok"
         tasks[suite][name].append(ok and bool(row.get("success")))
-        if suite in MAIN and ok:
-            index = _init_state(row)
-            if index is None:
-                continue
+        if suite in MAIN and ok and index is not None:
             if (name, index) in states:
                 raise ValueError(f"{name}: repeated init_state_idx {index}")
             states.add((name, index))

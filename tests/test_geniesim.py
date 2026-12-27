@@ -4,6 +4,7 @@ import json
 import os
 import random
 import runpy
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -19,6 +20,7 @@ from chamber.rollout.adapters.worker import AdapterHandler
 from chamber.scoring import validate_record
 from chamber.spec.dataset import load_dataset
 from chamber.spec.resolve import resolve_task
+from chamber.task_digest import TaskDigests
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "geniesim"
@@ -62,9 +64,30 @@ def test_hub_registry_is_current():
     assert json.loads((ROOT / "registry.json").read_text()) == build_registry(ROOT)
 
 
-def test_early_submit_releases_eval_before_warm_reset(monkeypatch):
-    module = runpy.run_path(str(SUITE / "adapter.py"))
-    world = object.__new__(module["World"])
+def test_native_progress_is_locked_by_adapter_and_metric(tmp_path):
+    task = Path("tasks/g2op_if_pick_block_color")
+    shutil.copytree(SUITE / task, tmp_path / task)
+    for name in ("dataset.toml", "adapter.py", "metric.py", "score_fields.py"):
+        shutil.copyfile(SUITE / name, tmp_path / name)
+    source = resolve_task(tmp_path / task).source
+    before = TaskDigests().lock(source)
+    with (tmp_path / "score_fields.py").open("a") as helper:
+        helper.write("\n# changed native progress contract\n")
+    after = TaskDigests().lock(source)
+    for key in ("task_digest", "grader_digest", "metric_digest"):
+        assert before[key] != after[key], key
+
+
+@pytest.fixture
+def adapter(monkeypatch):
+    monkeypatch.syspath_prepend(str(SUITE))
+    import adapter
+
+    return adapter
+
+
+def test_early_submit_releases_eval_before_warm_reset(monkeypatch, adapter):
+    world = object.__new__(adapter.World)
     sdk = "geniesim_benchmark."
     monkeypatch.setitem(
         sys.modules,
@@ -156,8 +179,8 @@ def test_early_submit_releases_eval_before_warm_reset(monkeypatch):
     np.testing.assert_equal(np.random.get_state(), before[1])
 
 
-def test_kit_startup_failure_restores_rng(monkeypatch):
-    cls = runpy.run_path(str(SUITE / "adapter.py"))["World"]
+def test_kit_startup_failure_restores_rng(monkeypatch, adapter):
+    cls = adapter.World
     before = random.getstate(), np.random.get_state()
 
     def boot(name):
@@ -231,8 +254,8 @@ def test_wok_tool_stops_and_freezes_native_success(monkeypatch, stop, expected):
     assert evaluations == [expected]
 
 
-def test_isaac_tool_success_skips_final_checker_update():
-    world = object.__new__(runpy.run_path(str(SUITE / "adapter.py"))["World"])
+def test_isaac_tool_success_skips_final_checker_update(adapter):
+    world = object.__new__(adapter.World)
     world.spec = {"fields": [{"name": "arm", "size": 1}], "robot_spec": {"arms": {}}}
     world.tool_positions = [0]
     world._run = lambda fn, *args: fn(*args)
@@ -258,8 +281,7 @@ def test_isaac_tool_success_skips_final_checker_update():
     assert released == ["eval"] and world.grade()["native_scores"]["E2E"] == 1
 
 
-def test_native_receipt_is_detached_finite_json():
-    m = runpy.run_path(str(SUITE / "adapter.py"))
+def test_native_receipt_is_detached_finite_json(adapter):
     result = {
         "scores": {
             "STEPS": [{"name": "Solve", "score": np.float32(1)}],
@@ -269,7 +291,7 @@ def test_native_receipt_is_detached_finite_json():
         "budget_evidence": {"source": "native_runner", "accepted_batches": np.int64(1)},
         "policy_budget_scoring": {"over_budget": np.bool_(False), "factor": None},
     }
-    scores = m["native_scores"](result, 1, valid=np.bool_(True))
+    scores = adapter.native_scores(result, 1, valid=np.bool_(True))
     validate_record(
         {
             "task_id": "rubik",
@@ -287,8 +309,8 @@ def test_native_receipt_is_detached_finite_json():
     for bad in (np.inf, -np.inf, np.float32(np.nan)):
         result["budget_evidence"]["accepted_batches"] = bad
         with pytest.raises(ValueError, match="budget_evidence.accepted_batches"):
-            m["native_scores"](result, 1)
-    invalid = m["native_verdict"](
+            adapter.native_scores(result, 1)
+    invalid = adapter.native_verdict(
         {"scores": {"STEPS": [], "E2E": None}}, 0, valid=False
     )
     assert invalid["native_scores"]["valid"] is False and invalid["raw_score"] == 0

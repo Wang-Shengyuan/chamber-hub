@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import random
+import shutil
 import subprocess
 import sys
 import time
@@ -109,6 +110,10 @@ def test_libero_requires_actual_distinct_initial_states(monkeypatch):
         score([dict(rows[0], reset_info={"init_state_idx": 50})])
     with pytest.raises(ValueError, match="conflicting init_state_idx"):
         score([dict(rows[0], layout=1)])
+    with pytest.raises(ValueError, match="conflicting init_state_idx"):
+        score([dict(rows[0], init_state_idx=1, status="error")])
+    with pytest.raises(ValueError, match="invalid init_state_idx"):
+        score([dict(rows[0], layout=0, reset_info={"layout": -1})])
     legacy = score(dict(row, reset_info=None) for row in rows)
     assert legacy["leaderboard_episodes"] == 0 and legacy["warnings"]
     assert legacy["official_score_available"] is False
@@ -185,7 +190,7 @@ def test_robocasa_only_scores_pretrain_trials(tmp_path):
     extra += [
         episode(task, False, seed=0, split="target"),
         episode(task, False, reset_info={"split": "target"}),
-        episode(task, False, seed=0, actual_seed=50),
+        episode(task, False, seed=50, actual_seed=50),
         episode(task, False, seed=-1),
         episode(
             task,
@@ -203,6 +208,41 @@ def test_robocasa_only_scores_pretrain_trials(tmp_path):
     assert any("split" in warning for warning in report["warnings"])
     assert any("seed" in warning for warning in report["warnings"])
     assert run(tmp_path, "robocasa", extra)["score"] is None
+
+
+def test_robocasa_runtime_default_cannot_redefine_official_split(tmp_path):
+    root = ROOT / "robocasa"
+    copy = tmp_path / "robocasa"
+    task = Path("tasks/robocasa-opendrawer")
+    shutil.copytree(root / task, copy / task)
+    shutil.copyfile(root / "metric.py", copy / "metric.py")
+    manifest = (root / "dataset.toml").read_text()
+    (copy / "dataset.toml").write_text(
+        manifest.replace('\nsplit = "pretrain"', '\nsplit = "target"')
+    )
+    defaults = read(copy / "dataset.toml")["defaults"]["chamber"]
+    assert defaults["world"]["adapter_kwargs"]["split"] == "target"
+    assert defaults["episode_space"]["official_fields"] == {"split": "pretrain"}
+    assert defaults["episode_space"]["allow_diagnostic_out_of_range"] is True
+    report = run(
+        tmp_path,
+        copy,
+        [
+            episode(task.name, split="pretrain"),
+            episode(task.name, False, split="target"),
+        ],
+    )
+    assert report["score"] == 1 and report["leaderboard_episodes"] == 1
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [{"trial_index": 50}, {"actual_seed": 50}, {"reset_info": {"actual_seed": 50}}],
+)
+def test_robocasa_conflicts_precede_diagnostic_exclusion(monkeypatch, evidence):
+    score = load(monkeypatch, "metric", "robocasa").score
+    with pytest.raises(ValueError, match="conflicting trial index"):
+        score([episode("OpenDrawer", seed=0, **evidence)])
 
 
 @pytest.mark.parametrize(
@@ -342,6 +382,20 @@ def test_robotwin_rejects_ambiguous_and_conflicting_config(monkeypatch):
             score(rows)
     with pytest.raises(ValueError, match="conflicting config_name"):
         score([dict(hard, reset_info={"config_name": "demo_clean"})])
+
+
+@pytest.mark.parametrize("status", ["ok", "error"])
+def test_robotwin_rejects_corrupt_reset_identity(monkeypatch, status):
+    score = load(monkeypatch, "metric", "robotwin").score
+    row = episode("lift_pot", status=status, config_name="demo_clean", scene_seed=9)
+    for info, message in [
+        ({"scene_seed": 8}, "conflicting scene_seed"),
+        ({"requested_seed": 1}, "conflicting seed_idx"),
+        ({"scene_seed": 2**32}, "invalid scene_seed"),
+        ({"seed_idx": -1}, "invalid seed_idx"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            score([dict(row, reset_info=info)])
 
 
 def test_robotwin_raw_seeds_are_not_screened_manifests(monkeypatch):
@@ -526,6 +580,7 @@ def test_robodojo_ambiguous_or_conflicting_layouts(monkeypatch):
     for rows, message in [
         ([first, dict(first, layout=2)], "slot 0 assigned to multiple layouts"),
         ([dict(first, reset_info={"layout_index": 1})], "conflicting layout_index"),
+        ([dict(first, reset_info={"layout_index": 50})], "conflicting layout_index"),
         ([dict(first, reset_info={"layout": 2})], "conflicting layout"),
         ([episode("build_tower", seed=0, layout=1)], "missing layout_index"),
         ([dict(first, layout_index=0.5)], "invalid layout_index"),
@@ -704,6 +759,7 @@ def test_geniesim_seasons_and_native_points(tmp_path):
         rows.append(episode(f"geniesim/{task}", raw_score=1, native_scores=native))
     report = run(tmp_path, "geniesim", rows)
     first, second = report["season_i"], report["season_ii"]
+    assert report["official_score_available"] is True
     assert (first["tasks"], second["tasks"], report["g1"]["tasks"]) == (78, 50, 8)
     assert (
         first["score"] == 20 and second["score"] == 10 and report["g1"]["score"] == 100
@@ -711,6 +767,35 @@ def test_geniesim_seasons_and_native_points(tmp_path):
     assert first["e2e"] == 25 and second["e2e"] == 0
     assert first["ader"] == second["ader"] == 50
     assert not report["warnings"]
+
+
+def test_geniesim_partial_coverage_is_diagnostic(tmp_path):
+    task = "g2crsbwuji_dexmanip_fold_cloth"
+    row = episode(task, native_scores={"POLICY_BUDGET_WEIGHTED": 1})
+    report = run(tmp_path, "geniesim", [row])
+    assert report["official_score_available"] is False
+    assert report["season_ii"]["score"] == 100
+    assert any("Partial season_ii coverage: 1/50" in w for w in report["warnings"])
+
+
+def test_geniesim_complete_season_is_independent_of_unmonitored_tasks(monkeypatch):
+    metric = load(monkeypatch, "metric")
+    rows = [
+        episode(path.name, native_scores={"POLICY_BUDGET_WEIGHTED": 1})
+        for path in (ROOT / "geniesim/tasks").glob("*_*")
+        if path.name.split("_")[1] in metric.TRACKS["season_ii"]
+    ]
+    assert len(rows) == 50
+    rows.append(episode("g2op_if_pick_block_color", native_scores={"E2E": 1}))
+    report = metric.score(rows)
+    assert report["official_score_available"] is True
+    assert report["season_ii"]["score"] == 100 and "score" not in report["season_i"]
+    assert any("1/78" in warning for warning in report["warnings"])
+    track = rows[0]["task_id"].split("_")[1]
+    rows[0] = dict(rows[0], task_id=f"fake_{track}_unknown")
+    report = metric.score(rows)
+    assert report["official_score_available"] is False
+    assert any("49/50" in warning for warning in report["warnings"])
 
 
 def test_geniesim_valid_episode_weighting_and_unrounded_tracks(tmp_path):
@@ -814,6 +899,20 @@ def test_geniesim_corrupt_diagnostics_fail_cli(tmp_path, capfd):
     assert exc.value.returncode == 2 and "E2E" in capfd.readouterr().err
 
 
+def test_geniesim_empty_stages_cannot_fall_back_to_raw_score(monkeypatch):
+    adapter = load(monkeypatch, "adapter")
+    metric = load(monkeypatch, "metric")
+    assert adapter.native_progress is metric.native_progress
+    native = {"E2E": 1, "STEPS": [], "POLICY_BUDGET_WEIGHTED": 1}
+    row = episode("g2crsbwuji_dexmanip_fold_cloth", native_scores=native, raw_score=1)
+    with pytest.raises(ValueError, match="STEPS"):
+        adapter.native_verdict({"scores": native}, 1)
+    with pytest.raises(ValueError, match="STEPS"):
+        metric.score([row])
+    del native["STEPS"]
+    assert metric.score([row])["season_ii"]["ader"] == 100
+
+
 def test_geniesim_invalid_stages_cannot_cancel_out(monkeypatch):
     adapter = load(monkeypatch, "adapter")
     metric = load(monkeypatch, "metric")
@@ -875,6 +974,7 @@ def test_geniesim_agent_calls_are_distinct_from_policy_dispatches(monkeypatch):
 
 def load(monkeypatch, name, dataset="geniesim"):
     path = ROOT / dataset / f"{name}.py"
+    monkeypatch.syspath_prepend(str(path.parent))
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, name, mod)

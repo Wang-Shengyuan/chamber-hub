@@ -69,6 +69,7 @@ def _audit_task(task, config, rows, warnings):
     manifest = None
     for row in rows:
         scene = _seed(row, "scene_seed")
+        index = _seed(row, "seed_idx", "requested_seed", "seed")
         if scene is not None:
             if scene in seen:
                 warnings.append(f"Duplicate scene_seed {scene} in {label}")
@@ -78,7 +79,6 @@ def _audit_task(task, config, rows, warnings):
         plan = (row.get("native_scores") or {}).get("scene_plan") or {}
         source = plan.get("source", "unknown")
         sources.add(source)
-        index = _seed(row, "seed_idx", "requested_seed", "seed")
         if source == "manifest":
             identity = _manifest_identity(label, plan)
             if manifest is not None and identity != manifest:

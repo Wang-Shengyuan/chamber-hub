@@ -9,13 +9,18 @@ def _unit(value, field):
     return value
 
 
-def native_progress(e2e, steps, raw_score=0.0):
+def native_progress(scores, *, success=None, raw_score=None):
     """Validate each stage before averaging so invalid scores cannot cancel."""
-    e2e = _unit(e2e, "E2E")
+    fallback = int(success) if type(success) is bool else success
+    e2e = _unit(scores.get("E2E", fallback), "E2E")
+    # Legacy journals may omit STEPS. An explicit empty list is a broken receipt.
+    if "STEPS" not in scores and raw_score is not None:
+        return e2e, _unit(raw_score, "ADER")
+    steps = scores.get("STEPS", [])
     if not isinstance(steps, list):
         raise TypeError("STEPS: expected a list")
     if not steps:
-        return e2e, _unit(raw_score, "ADER")
+        raise ValueError("STEPS: expected at least one stage")
     if not all(isinstance(step, dict) for step in steps):
         raise ValueError("STEPS: expected stage records")
     return e2e, fmean(_unit(step.get("score"), "STEPS.score") for step in steps)
