@@ -354,6 +354,7 @@ def test_unstable_never_borrows_adjacent_seed(runtime):
         "config_name": "demo_clean",
     }
     assert [s for op, s in runtime.calls if op == "setup"] == [4, 5]
+    assert world.grade()["native_scores"]["scene_plan"] == {"source": "raw"}
     world.close()
 
 
@@ -374,6 +375,10 @@ def test_expert_seed_plan_replays_across_workers_and_shards(runtime):
         assert b.reset(1)["info"]["scene_seed"] == 8
         assert a.reset(0)["info"]["scene_seed"] == 5
         assert b.reset(0)["info"]["scene_seed"] == 5
+        receipt = a.grade()["native_scores"]["scene_plan"]
+        assert receipt == b.grade()["native_scores"]["scene_plan"]
+        assert receipt["source"] == "manifest" and receipt["count"] == 2
+        assert len(receipt["sha256"]) == 64
         with pytest.raises(ValueError, match="index"):
             a.reset(2)
         with pytest.raises(ValueError, match="override"):

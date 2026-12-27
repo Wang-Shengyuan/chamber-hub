@@ -8,7 +8,6 @@ import sys
 import tempfile
 from functools import cache, partial
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -140,71 +139,70 @@ def _tool_chunk(env, payload, submit):
             )
             slot.ik = slot.actions.ik = env._start_action_ik(slot, name, config)
     if multiple:
-        return submit(env, payload)
-    with patch.object(env, "action_mode", payload.pop("kind")):
-        return submit(env, payload)
+        return submit(payload)
+    previous = env.action_mode
+    try:
+        env.action_mode = payload.pop("kind")
+        return submit(payload)
+    finally:
+        env.action_mode = previous
 
 
-def _recover_ik(env, slot, key):
-    """Only a cancelled, unapplied manual action can be retried safely."""
-    actions = slot.actions
-    if (
-        key is None
-        or not slot.active
-        or not slot.valid
-        or actions.error_code != "ik_no_solution"
-        or env._action_records.get(key)
-    ):
-        return False
-    # The SDK has cancelled the chunk and retained the grip. Acknowledge
-    # the rejection just as its interactive bridge does, before invalidation.
-    actions.error = actions.error_code = None
-    return True
+class _ManualTools:
+    """Owner-side hooks for a single manual SDK slot, scoped to this environment."""
 
+    pending_tool = None
+    ik_rejected = False
 
-def _sensor_worker(*args, render, **kwargs):
-    """Read the actual camera poses in the SDK process that owns the renderer."""
-    from ruabench.core.types import Pose
-    from ruabench.env.camera import CameraUtils
-    from ruabench.runner import environment
+    def _submit_chunk(self, payload):
+        self.pending_tool, self.ik_rejected = None, False
+        if not isinstance(payload, dict) or not payload.pop("_chamber_tool", False):
+            return super()._submit_chunk(payload)
+        keys, size = _tool_chunk(self, payload, super()._submit_chunk)
+        self.pending_tool = keys[0]
+        return keys, size
 
-    cls = environment.RUABenchEnvironment
-    observe = cls.observe
-    submit = cls._submit_chunk
-    handle_error = cls._handle_action_error
-    pending_key = None
-    rejected = False
+    def _acknowledge_ik(self, slot):
+        # Match the SDK interactive bridge after the controller cancelled the
+        # chunk. Only the final RPC receipt can prove physics stayed still.
+        if (
+            self.pending_tool is None
+            or not slot.active
+            or not slot.valid
+            or slot.actions.error_code != "ik_no_solution"
+        ):
+            return False
+        slot.actions.error = slot.actions.error_code = None
+        self.ik_rejected = True
+        return True
 
-    def route(env, payload):
-        nonlocal pending_key, rejected
-        pending_key, rejected = None, False
-        if isinstance(payload, dict) and payload.pop("_chamber_tool", False):
-            keys, size = _tool_chunk(env, payload, submit)
-            pending_key = keys[0]
-            return keys, size
-        return submit(env, payload)
+    def _handle_action_error(self, slot):
+        if not self._acknowledge_ik(slot):
+            super()._handle_action_error(slot)
 
-    def action_error(env, slot):
-        nonlocal rejected
-        if _recover_ik(env, slot, pending_key):
-            rejected = True
-        else:
-            handle_error(env, slot)
+    def observe(self, **options):
+        from ruabench.core.types import Pose
+        from ruabench.env.camera import CameraUtils
 
-    def calibrated(env, **options):
-        nonlocal pending_key, rejected
-        if render.value:
-            obs = observe(env, **options)
-        else:
-            # Keep SDK physics and recording intact. Skip the image buffers
-            # only while assembling an intermediate proprioceptive reply.
-            with patch.object(env, "renderer", None):
-                obs = observe(env, **options)
-        slot = env.slots[0]
-        # A post-physics IK reply can arrive after the last error callback.
-        if rejected or _recover_ik(env, slot, pending_key):
+        slot = self.slots[0]
+        # Late IK replies can arrive after the last action-error callback.
+        if (
+            self.pending_tool is not None
+            and slot.actions.error
+            and not self._acknowledge_ik(slot)
+        ):
+            raise RuntimeError(f"RUABench action failed: {slot.actions.error}")
+        capture = self.capture.value or not slot.active or self.ik_rejected
+        renderer = self.renderer
+        try:
+            if not capture:
+                self.renderer = None
+            obs = super().observe(**options)
+        finally:
+            self.renderer = renderer
+        if self.ik_rejected:
             obs["ik_rejected"] = True
-        pending_key, rejected = None, False
+        self.pending_tool, self.ik_rejected = None, False
         robots = slot.world.robots
         for name, robot in robots.items():
             state = obs["proprio"]
@@ -214,10 +212,10 @@ def _sensor_worker(*args, render, **kwargs):
             base = Pose(**robot.description()["base_pose"])
             ee = base.compose(Pose(tcp[:3], tcp[3:]))
             state["ee_world"] = [*ee.position_m, *ee.orientation_wxyz]
-        if not render.value:
+        if not capture:
             return obs
-        camera = env.config.environment.camera
-        receipt = env.renderer.last["cameras"]
+        camera = self.config.environment.camera
+        receipt = self.renderer.last["cameras"]
         obs["calibration"] = {}
         for name in obs["images"]:
             optics = (
@@ -231,12 +229,42 @@ def _sensor_worker(*args, render, **kwargs):
             )
         return obs
 
-    with (
-        patch.object(cls, "observe", calibrated),
-        patch.object(cls, "_submit_chunk", route),
-        patch.object(cls, "_handle_action_error", action_error),
-    ):
-        return environment._environment_worker(*args, **kwargs)
+
+def _sensor_worker(config, mode, source, connection, parent_pid, *, render):
+    from ruabench.runner.environment import RUABenchEnvironment
+    from ruabench.runner.parallel import SharedReplies, environment_worker
+
+    class ToolEnvironment(_ManualTools, RUABenchEnvironment):
+        capture = render
+
+    def create(config, *, session, **kwargs):
+        return ToolEnvironment(session=session, config=config, **kwargs)
+
+    return environment_worker(
+        config,
+        mode,
+        source,
+        connection,
+        environment_override=create,
+        shared_replies=SharedReplies,
+        parent_pid=parent_pid,
+    )
+
+
+def _manual_client(config, capture):
+    from adapter import _sensor_worker
+    from ruabench.runner.environment import RemoteEnvironmentClient
+    from ruabench.runner.parallel import RemoteEnvClient
+
+    class ToolClient(RemoteEnvironmentClient):
+        def __init__(self):
+            self._remote_client = RemoteEnvClient.spawn(
+                worker=partial(_sensor_worker, render=capture),
+                args=(config, "joint_abs", None),
+                parent_pid=os.getpid(),
+            )
+
+    return ToolClient()
 
 
 def _snapshot(obs):
@@ -270,7 +298,7 @@ class RUABenchWorld:
         if mode not in PRESETS:
             raise ValueError(f"Unknown mode {mode!r}, expected one of {tuple(PRESETS)}")
         _runtime()
-        from ruabench.runner import RUABenchEnvironment, environment, resolve_episode
+        from ruabench.runner import resolve_episode
 
         self.output = tempfile.TemporaryDirectory(prefix="ruabench-")
         config = resolve_episode(
@@ -297,14 +325,10 @@ class RUABenchWorld:
         # Chamber handshake so Kit output inherits the worker's redirected stdout.
         # Chamber loads files under synthetic names. Spawn needs the importable
         # name from the adapter directory that Chamber adds to sys.path.
-        from adapter import _sensor_worker
-
         # The RPC serializes access. A lock would leave a named semaphore
         # behind when Chamber fast-exits the simulator worker.
         self.capture = multiprocessing.get_context("spawn").RawValue("b", True)
-        worker = partial(_sensor_worker, render=self.capture)
-        with patch.object(environment, "_environment_worker", worker):
-            self.env = RUABenchEnvironment(config, action_mode="joint_abs")
+        self.env = _manual_client(config, self.capture)
         self._limits()
 
     def action_space_info(self):
@@ -393,6 +417,7 @@ class RUABenchWorld:
         self.tool_grips = {}
         obs, info = self.env.reset(seeds=[int(seed)])
         self.final_info = None
+        self.final_observation = None
         self._limits(self.env.action_spec)
         self.steps = 0
         actual = int(info["seed"][0])
@@ -463,6 +488,7 @@ class RUABenchWorld:
         return self._send(payload, render)
 
     def tool_capabilities(self):
+        _require_planner(self.planner_python)
         tools = ["wait_steps", "move_eef"]
         if all(arm.gripper_max_width_m is None for arm in self.arms.values()):
             tools.append("set_hand")
@@ -553,20 +579,27 @@ class RUABenchWorld:
         from chamber.rollout.wire import InvalidActionError
 
         if self.final_info is not None:
-            raise RuntimeError("Episode finished. Reset before submitting actions.")
+            return self._terminal_step(0, 0.0)
         self.capture.value = render
         try:
             obs, reward, done, timeout, info = self.env.step(payload)
         finally:
             self.capture.value = True
-        applied = int(info["chunk"]["executed_actions"][0])
+        chunk = info["chunk"]
+        applied = int(chunk["executed_actions"][0])
         self.steps += applied
         if done[0] or timeout[0]:
             self._finish()
-            info = self.final_info
-        elif not applied:
-            if obs.get("ik_rejected"):
+            return self._terminal_step(applied, float(reward[0]))
+        if obs.get("ik_rejected"):
+            elapsed = chunk.get("elapsed_sim_time_s")
+            if not applied and elapsed is not None and elapsed[0] == 0:
                 raise InvalidActionError("EEF target has no accepted IK solution")
+            self._observe(obs)
+            if elapsed is None or not np.isfinite(elapsed[0]) or elapsed[0] < 0:
+                raise RuntimeError("IK rejection with unknown physics advancement")
+            raise RuntimeError("IK rejection after physics or action advancement")
+        if not applied:
             raise RuntimeError("RUABench returned no executed action or rejection")
         return (
             self._observe(obs),
@@ -578,7 +611,20 @@ class RUABenchWorld:
 
     def _finish(self):
         if self.final_info is None:
-            self.final_info = self.env.finish()[-1]
+            obs, _, done, timeout, self.final_info = self.env.finish()
+            self.final_done, self.final_timeout = bool(done[0]), bool(timeout[0])
+            self.final_observation = self._observe(obs) if obs else {}
+
+    def _terminal_step(self, applied, reward):
+        # Blind-eval budget ticks belong to Chamber. A frozen SDK never moves
+        # or delivers terminal reward twice, even after an explicit finish.
+        return (
+            self.final_observation,
+            reward,
+            self.final_done,
+            self.final_timeout,
+            {"success": bool(self.final_info["success"][0]), "applied_steps": applied},
+        )
 
     def grade(self):
         self._finish()

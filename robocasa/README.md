@@ -20,6 +20,10 @@ are needed.
 Select `--tag leaderboard_50` for the [leaderboard](https://robocasa.ai/leaderboard).
 The [upstream TARGET_TASKS](https://github.com/robocasa/robocasa/blob/8471065f52d088a0070d310c0d6ed599d099089e/robocasa/utils/dataset_registry.py)
 define 18 atomic seen, 16 composite seen and 16 composite unseen tasks.
+Use trial indices 0–49 for each selected task (2,500 episodes). The declared
+50 slots measure coverage of this protocol. The sampler still accepts arbitrary
+seeds for diagnostics, so seeds outside this range can select different kitchens
+even when Chamber counts them towards the same slot.
 Average the 50 task success rates equally. The adapter passes
 `split="pretrain"` to create_env by default. Set `adapter_kwargs.split`
 to `"target"` or `"all"` for other kitchen distributions.

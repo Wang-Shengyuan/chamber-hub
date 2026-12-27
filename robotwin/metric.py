@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import tomllib
 from collections import defaultdict
 from pathlib import Path
 from statistics import fmean
@@ -18,9 +19,15 @@ def _config_names(record):
 
 
 def score(rows):
-    groups = {"demo_clean": defaultdict(list), "demo_randomized": defaultdict(list)}
+    dataset = tomllib.loads(Path(__file__).with_name("dataset.toml").read_text())
+    protocol = dataset["defaults"]["chamber"]["episode_space"]["groups"]
+    expected = protocol["episodes_per_task"]
+    groups = {name: defaultdict(list) for name in protocol["config_names"]}
     seen, warnings = set(), []
     assignments = {}
+    manifests = {}
+    sources = defaultdict(set)
+    scenes = defaultdict(set)
     for row in rows:
         task = row["task_id"]
         # A failed or missing reset has no runtime config. Its planned difficulty
@@ -37,6 +44,17 @@ def score(rows):
         groups[config][task].append(
             row.get("status", "ok") == "ok" and bool(row.get("success"))
         )
+        if row.get("status", "ok") == "ok":
+            plan = (row.get("native_scores") or {}).get("scene_plan") or {}
+            source = plan.get("source", "unknown")
+            sources[config].add(source)
+            if source == "manifest":
+                key = (task, config)
+                identity = (plan.get("sha256"), plan.get("count"))
+                if not identity[0] or manifests.setdefault(key, identity) != identity:
+                    raise ValueError(
+                        f"{task} ({config}): missing or conflicting scene manifest"
+                    )
         info = row.get("reset_info") or {}
         scene = row.get("scene_seed")
         if scene is None:
@@ -50,6 +68,7 @@ def score(rows):
             # silently using one scene. Failed trials still count as zero.
             if row.get("status", "ok") == "ok" and requested is not None:
                 requested = int(requested)
+                scenes[task, config].add(int(scene))
                 if assignments.setdefault(key, requested) != requested:
                     raise ValueError(
                         f"{task} ({config}): scene_seed {scene} reused across episodes"
@@ -61,8 +80,26 @@ def score(rows):
     for config, tasks in groups.items():
         if tasks and len(tasks) != 50:
             warnings.append(f"Partial {config} coverage: {len(tasks)}/50 tasks")
+        if tasks:
+            complete = sum(len(scenes[task, config]) == expected for task in tasks)
+            if complete != 50:
+                warnings.append(
+                    f"{config}: {complete}/50 tasks have {expected} distinct completed scenes"
+                )
+            if sources[config] != {"manifest"}:
+                warnings.append(f"{config}: raw or unknown seeds are diagnostic only")
+            else:
+                warnings.append(
+                    f"{config}: verify fixed manifest digests against expert-screened plans"
+                )
         result[config] = {
             "difficulty": "Easy" if config == "demo_clean" else "Hard",
+            "scene_sources": sorted(sources[config]),
+            "scene_manifests": {
+                task: {"sha256": digest, "count": count}
+                for (task, name), (digest, count) in sorted(manifests.items())
+                if name == config
+            },
             "tasks": len(tasks),
             "success_rate": fmean(fmean(v) for v in tasks.values()) if tasks else None,
         }

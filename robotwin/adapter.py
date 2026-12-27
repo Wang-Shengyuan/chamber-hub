@@ -1,7 +1,9 @@
 """RoboTwin 2.0 qpos evaluation, one simulator per Chamber worker."""
 
 import gc
+import hashlib
 import inspect
+import json
 import os
 import random
 import sys
@@ -222,6 +224,7 @@ class RoboTwinWorld:
             else _seed_range(allowed_seed_range)
         )
         self.scene_seeds = None
+        self.scene_plan = {"source": "raw"}
         if scene_seeds is not None:
             lo, hi = self.allowed_seed_range
             if (
@@ -233,6 +236,14 @@ class RoboTwinWorld:
             if len(set(scene_seeds)) != len(scene_seeds):
                 raise ValueError("scene_seeds must be unique")
             self.scene_seeds = tuple(scene_seeds)
+            # Identify a fixed list across workers without claiming that an
+            # arbitrary caller-provided list passed expert screening.
+            payload = json.dumps(self.scene_seeds, separators=(",", ":")).encode()
+            self.scene_plan = {
+                "source": "manifest",
+                "count": len(self.scene_seeds),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
         self.root = (
             Path(os.getenv("ROBOTWIN_ROOT", "/opt/RoboTwin")).expanduser().resolve()
         )
@@ -546,6 +557,7 @@ class RoboTwinWorld:
             "success": success,
             "reward": float(success),
             "steps": self.env.take_action_cnt,
+            "native_scores": {"scene_plan": self.scene_plan.copy()},
         }
 
     def action_space_info(self):

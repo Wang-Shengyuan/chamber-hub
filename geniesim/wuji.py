@@ -5,11 +5,12 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
-from adapter import ToolControl, _transform, native_scores
-from wuji_physics import Cloth, Cube, Wok, verdict
+from adapter import ToolControl, _preserve_rng, _transform, native_verdict
+from wuji_physics import Cloth, Cube, Wok
 from wuji_render import Renderer, start_kit
 
 ENGINES = {"libuipc": Cloth, "newton": Wok, "mujoco": Cube}
@@ -91,7 +92,9 @@ def action_spec():
 class WujiWorld(ToolControl):
     fast_exit = True
     app = None
+    final_verdict = None
 
+    @_preserve_rng()
     def __init__(self, config_name, backend, root, assets):
         self.engine = ENGINES[backend]
         self.assets = assets
@@ -106,7 +109,9 @@ class WujiWorld(ToolControl):
     def action_space_info(self):
         return action_spec()
 
+    @_preserve_rng()
     def reset(self, seed, options=None):
+        self.final_verdict = None
         self.solver = None
         self.resources.close()
         if self.app is None:
@@ -198,6 +203,7 @@ class WujiWorld(ToolControl):
             self.sim.advance(row[NATIVE_ORDER])
             score = self.sim.score()
             if self.sim.done or (stop_on_success and score["success"]):
+                self.final_verdict = self._evaluate()
                 break
         return (
             self._observe() if render else {},
@@ -207,19 +213,18 @@ class WujiWorld(ToolControl):
             {"success": score["success"], "applied_steps": count},
         )
 
-    def grade(self):
+    def _evaluate(self):
         report = self.sim.evaluate(self.dispatches, time.monotonic() - self.started)
-        scores = report["result"]["scores"]
-        native = native_scores(
-            report["result"], report.get("policy_dispatch_count", self.dispatches)
+        return native_verdict(
+            report["result"],
+            report.get("policy_dispatch_count", self.dispatches),
+            valid=report.get("valid"),
         )
-        if "valid" in report:
-            native["valid"] = report["valid"]
-        progress = float(np.mean([item["score"] for item in scores["STEPS"]]))
-        return {
-            **verdict(scores["E2E"], progress),
-            "native_scores": native,
-        }
+
+    def grade(self):
+        if self.final_verdict is None:
+            self.final_verdict = self._evaluate()
+        return deepcopy(self.final_verdict)
 
     def close(self):
         try:

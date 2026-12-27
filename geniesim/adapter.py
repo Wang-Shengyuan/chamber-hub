@@ -1,11 +1,15 @@
 """Drive the upstream Isaac PiEnv and ADER checker on Kit's main thread."""
 
 import json
+import math
 import os
+import random
 import shutil
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +18,40 @@ SIDES = ("left", "right")
 IMAGE_AUGMENTATIONS = ("camera_noise", "camera_occlusion", "camera_drop_frame")
 
 
-def native_scores(result, dispatch_count):
-    """Keep upstream per-stage evidence and episode-level budget metadata intact."""
+@contextmanager
+def _preserve_rng():
+    python, numpy = random.getstate(), np.random.get_state()
+    try:
+        yield
+    finally:
+        random.setstate(python)
+        np.random.set_state(numpy)
+
+
+def _seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+
+
+def _evidence(value, path="native_scores"):
+    """Detach SDK buffers and preserve labels, validity flags and unavailable fields."""
+    if isinstance(value, (np.generic, np.ndarray)):
+        value = value.tolist()
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError(f"{path}: expected string keys")
+        return {k: _evidence(v, f"{path}.{k}") for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_evidence(v, f"{path}[{i}]") for i, v in enumerate(value)]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{path}: expected a finite number")
+    if value is not None and type(value) not in (int, float, bool, str):
+        raise ValueError(f"{path}: unsupported SDK evidence")
+    return value
+
+
+def native_scores(result, dispatch_count, *, valid=None):
+    """Keep native metrics separate from their optional budget and weight evidence."""
     scores = dict(result["scores"])
     scores.setdefault(
         "dispatch_count",
@@ -23,10 +59,35 @@ def native_scores(result, dispatch_count):
             "dispatch_count", result.get("policy_dispatch_count", dispatch_count)
         ),
     )
-    for key, value in result.items():
-        if "budget" in key.lower() or key.startswith("weighted_scoring"):
-            scores.setdefault(key, value)
-    return scores
+    for key in (
+        "score_schema_version",
+        "weighted_scoring",
+        "weighted_scoring_metric",
+        "budget_evidence",
+        "policy_budget_scoring",
+        "agent_budget_scoring",
+        "budget_scoring_error",
+    ):
+        if key in result:
+            scores.setdefault(key, result[key])
+    if valid is not None:
+        scores["valid"] = valid
+    return _evidence(scores)
+
+
+def native_verdict(result, dispatch_count, *, valid=None):
+    scores = native_scores(result, dispatch_count, valid=valid)
+    stages = scores["STEPS"]
+    if not stages and scores.get("valid") is not False:
+        raise ValueError("Missing native stage scores")
+    progress = math.fsum(s["score"] for s in stages) / len(stages) if stages else 0.0
+    success = bool(scores["E2E"]) and scores.get("valid") is not False
+    return {
+        "success": success,
+        "raw_score": progress,
+        "reward": 1.0 if success else progress,
+        "native_scores": scores,
+    }
 
 
 def _environment():
@@ -191,7 +252,7 @@ class ToolControl:
             tools.append("set_hand")
         return tools
 
-    def execute_command(self, name, args, limit):
+    def execute_command(self, name, args, limit, stop_on_success: bool | None = None):
         from chamber.rollout.harnesses.tool_motion import hand_targets
 
         if limit <= 0:
@@ -232,7 +293,7 @@ class ToolControl:
         )
         trajectory = np.linspace(start, target, n + 1)[1:]
         rows = trajectory[:limit]
-        result = self.step_chunk(rows)
+        result = self.step_chunk(rows, stop_on_success=bool(stop_on_success))
         # Retain finger targets under contact and arm targets during subsequent holds.
         self.tool_positions = rows[result[-1]["applied_steps"] - 1].tolist()
         yield result
@@ -241,6 +302,7 @@ class ToolControl:
 class World(ToolControl):
     fast_exit = True
 
+    @_preserve_rng()
     def __init__(self, config_name):
         app = self.app = _boot(config_name)
         from geniesim_benchmark.benchmark.task_benchmark import TaskBenchmark
@@ -315,7 +377,7 @@ class World(ToolControl):
             language_perturbation_config=args.language_perturbation_config,
         )
         self.api.sub_task_name = args.sub_task_name
-        np.random.seed(args.seed)
+        _seed(args.seed)
         generator = TaskGenerator(task)
         folder = tempfile.mkdtemp()
         generator.generate_tasks(
@@ -330,11 +392,12 @@ class World(ToolControl):
         # The first RTX pipeline compile on a new GPU can exceed the default
         # render-queue deadline before this call even begins.
         self.api.run_on_render_loop(self.api._collect_init_physics, timeout=600)
-        np.random.seed(args.seed + instance * 1000)
+        _seed(args.seed + instance * 1000)
         update_init_env(b.env, task, json.loads(file.read_text()))
         b.env.apply_generalization(self.api, task)
         self.instance = instance
 
+    @_preserve_rng()
     def reset(self, seed, options=None):
         return self._run(self._reset, *self.episodes[seed % len(self.episodes)])
 
@@ -345,11 +408,20 @@ class World(ToolControl):
             apply_hdr_texture_generalization,
         )
 
+        # ActionManager.start ignores another action with the same slot and
+        # task name. Release before set_current_task parses the replacement.
+        if self.instance is not None:
+            self.bench.env.cancel_action("eval")
+        self.camera_cache = {}
+        self.callbacks = ()
+        self.evaluation = None
+        self.verdict = {"success": False, "raw_score": 0.0, "reward": 0.0}
+        self.finished = False
         if instance != self.instance:
             self._load(instance)
         b = self.bench
         env = b.env
-        np.random.seed(b.args.seed + instance)
+        _seed(b.args.seed + instance)
         hdr = b.task_config.get("generalization", {}).get("hdr_texture", {})
         if hdr.get("resample_per_episode"):
             apply_hdr_texture_generalization(
@@ -360,8 +432,9 @@ class World(ToolControl):
             )
         env.current_step = 0
         env.policy_dispatch_count = 0
+        # PiEnv.reset bypasses AderEnv.reset's placeholder cleanup.
+        env._placeholders = {}
         env.set_current_task(index)
-        self.camera_cache = {}
         self.has_depth = not _augmented(env.get_camera_gen_config())
         self.spec["observation_spec"]["has_depth"] = self.has_depth
         env.set_depth_status(self.has_depth)
@@ -377,8 +450,6 @@ class World(ToolControl):
         for callback in start:
             callback(env, None)
         env.do_eval_action()
-        self.verdict = {"success": False, "raw_score": 0.0, "reward": 0.0}
-        self.finished = False
         return self._observe(raw)
 
     def _configure(self):
@@ -497,18 +568,9 @@ class World(ToolControl):
         self.evaluation.update_policy_statistics(env)
         self.evaluation.update_progress(env.task.task_progress)
         self.evaluation.summarize_scores()
-        scores = self.evaluation.result["scores"]
-        progress = float(np.mean([s["score"] for s in scores["STEPS"]]))
-        success = bool(scores["E2E"])
-        self.verdict = {
-            "success": success,
-            "raw_score": progress,
-            "reward": 1.0 if success else progress,
-            "native_scores": native_scores(
-                self.evaluation.result,
-                getattr(self.evaluation, "policy_dispatch_count", None),
-            ),
-        }
+        self.verdict = native_verdict(
+            self.evaluation.result, self.evaluation.policy_dispatch_count
+        )
 
     def step(self, action, render=True):
         return self._run(self._chunk, [action], render, False)
@@ -527,6 +589,10 @@ class World(ToolControl):
                 action, render and i == len(actions)
             )
             if done or (stop_on_success and info["success"]):
+                # The last checker update already supplied this verdict. A
+                # second finish_on_current_frame would evaluate a later state.
+                self.finished = True
+                env.cancel_action("eval")
                 if not obs:
                     env.set_depth_status(self.has_depth)
                     env.set_infer_status(True)
@@ -565,14 +631,18 @@ class World(ToolControl):
         )
 
     def _finish(self):
-        self.bench.env.finish_on_current_frame()
-        self._score()
-        self.finished = True
+        env = self.bench.env
+        try:
+            env.finish_on_current_frame()
+            self._score()
+            self.finished = True
+        finally:
+            env.cancel_action("eval")
 
     def grade(self):
         if not self.finished:
             self._run(self._finish)
-        return dict(self.verdict)
+        return deepcopy(self.verdict)
 
     def close(self):
         self.executor.shutdown(wait=False, cancel_futures=True)

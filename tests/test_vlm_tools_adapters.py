@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+from chamber.rollout.adapters.worker import AdapterHandler
 from chamber.rollout.geometry import inspect_depth
 from chamber.rollout.wire import InvalidActionError
 
@@ -181,6 +182,7 @@ def dual_state():
 
 def test_robotwin_planner_and_raw_hold(tmp_path):
     w = instance("robotwin", "RoboTwinWorld")
+    w.scene_plan = {"source": "raw"}
     calls = []
     w.root = tmp_path
     w.env = NS(
@@ -201,6 +203,7 @@ def test_robotwin_planner_and_raw_hold(tmp_path):
 
 def test_robotwin_move_eef_preserves_native_success_latch(tmp_path):
     w = instance("robotwin", "RoboTwinWorld")
+    w.scene_plan = {"source": "raw"}
     w.root = tmp_path
     w._state = dual_state
     ticks = []
@@ -360,6 +363,8 @@ def test_rua_missing_planner_fails_before_motion():
     w = instance("ruabench", "RUABenchWorld")
     w.planner_python = None
     with pytest.raises(RuntimeError, match="scripts/install.sh planner"):
+        w.tool_capabilities()
+    with pytest.raises(RuntimeError, match="scripts/install.sh planner"):
         list(w.execute_command("move_eef", DUAL, 1))
 
 
@@ -414,18 +419,119 @@ def test_rua_counts_sdk_actions_and_finishes_once(terminal):
     assert w.grade()["steps"] == 0 and len(finishes) == 2
 
 
-def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
-    recover = module("ruabench")["_recover_ik"]
-    actions = NS(error="IK miss", error_code="ik_no_solution")
-    slot = NS(actions=actions, active=True, valid=True)
-    env = NS(_action_records={"moved": [object()]})
-    assert not recover(env, slot, "moved")
-    actions.error_code = "infrastructure"
-    assert not recover(env, slot, "pending")
-    actions.error_code = "ik_no_solution"
-    assert recover(env, slot, "pending")
-    assert actions.error is actions.error_code is None
+@pytest.mark.parametrize("terminal", ["done", "timeout"])
+def test_rua_zero_action_terminal_is_frozen_until_reset(terminal, monkeypatch):
+    w = instance("ruabench", "RUABenchWorld")
+    w.capture = NS(value=True)
+    w.mode, w.dim = "online_realtime", 8
+    w.arms = {
+        "panda": NS(name="panda", arm_joint_names=range(7), gripper_max_width_m=0.08)
+    }
+    w.measured = {"arm": {"joint_positions": [0] * 7, "gripper_position": [0.08]}}
+    w._observe = lambda obs: obs
+    calls = []
 
+    def reply(operation):
+        calls.append(operation)
+        return (
+            {"frame": "terminal"},
+            [1],
+            [terminal == "done"],
+            [terminal == "timeout"],
+            {"success": [True], "score": [100], "chunk": {"executed_actions": [0]}},
+        )
+
+    w.env = NS(
+        step=lambda payload: reply("step"),
+        finish=lambda: reply("finish"),
+        reset=lambda seeds: ({}, {"seed": seeds}),
+        action_spec={},
+    )
+    w.reset(1)
+    (first,) = w.execute_command("wait_steps", {"steps": 20}, 20)
+    again = w.step(np.zeros(8))
+    (last,) = w.execute_command("wait_steps", {"steps": 20}, 20)
+    assert first[0] == {"frame": "terminal"} and first[1] == 1
+    assert again == last == (first[0], 0, *first[2:])
+    assert first[2:4] == (terminal == "done", terminal == "timeout")
+    assert first[-1] == {"applied_steps": 0, "success": True}
+    assert w.grade()["steps"] == 0 and calls == ["step", "finish"]
+    w.reset(2)
+    w.step(np.zeros(8))
+    assert calls == ["step", "finish"] * 2
+
+    w.planner_python = sys.executable
+    monkeypatch.setitem(
+        w.tool_capabilities.__globals__, "_require_planner", lambda _: None
+    )
+    w.snapshot = {"images": {"agentview": np.zeros((3, 4, 3), dtype=np.uint8)}}
+    worker = AdapterHandler(w, max_steps=5)
+    worker.reset(3, {"_chamber_agent_session": True})
+    tool = [{"_chamber_tool": "wait_steps", "arguments": {"steps": 3}}]
+    action = [np.clip(np.zeros(8), w.low, w.high)]
+    first, second = (tool, action) if terminal == "done" else (action, tool)
+    a, b = worker.step_chunk(first), worker.step_chunk(second)
+    assert a["applied_steps"] == b["applied_steps"] == w.steps == 0
+    assert a["steps"] + b["steps"] == 4
+    assert calls == ["step", "finish"] * 3
+
+
+@pytest.mark.parametrize("elapsed,applied", [(0.05, 0), (0, 1), (None, 0), (np.nan, 0)])
+def test_rua_ik_must_prove_physics_stayed_still(elapsed, applied):
+    w = instance("ruabench", "RUABenchWorld")
+    w.capture, w.final_info, w.steps = NS(value=True), None, 0
+    chunk = {"executed_actions": [applied]}
+    if elapsed is not None:
+        chunk["elapsed_sim_time_s"] = [elapsed]
+    obs = {"ik_rejected": True, "frame": "fresh"}
+    w.env = NS(step=lambda payload: (obs, [0], [False], [False], {"chunk": chunk}))
+    reads = []
+    w._observe = reads.append
+    with pytest.raises(RuntimeError, match="IK rejection") as error:
+        w._send({}, False)
+    assert not isinstance(error.value, InvalidActionError)
+    assert reads == [obs] and w.steps == applied and w.capture.value
+
+
+def test_rua_worker_injects_isolated_manual_environment(monkeypatch):
+    m = module("ruabench")
+    calls = []
+
+    class SDK:
+        def __init__(self, *, config, session):
+            self.session = session
+
+        def _handle_action_error(self, slot):
+            calls.append(slot.actions.error_code)
+
+    def worker(*args, environment_override, **kw):
+        return environment_override(args[0], session="owner")
+
+    monkeypatch.setitem(
+        sys.modules, "ruabench.runner.environment", NS(RUABenchEnvironment=SDK)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "ruabench.runner.parallel",
+        NS(SharedReplies=object, environment_worker=worker),
+    )
+    original = SDK._handle_action_error
+    env = m["_sensor_worker"]({}, "joint_abs", None, None, 1, render=NS(value=True))
+    assert type(env) is not SDK and env.session == "owner"
+    assert SDK._handle_action_error is original and not hasattr(SDK, "observe")
+    actions = NS(error="fail", error_code="ik_no_solution")
+    slot = NS(active=True, valid=True, actions=actions)
+    env._handle_action_error(slot)
+    env.pending_tool = "queued"
+    actions.error_code = "infrastructure"
+    env._handle_action_error(slot)
+    assert calls == ["ik_no_solution", "infrastructure"]
+    actions.error_code = "ik_no_solution"
+    env._handle_action_error(slot)
+    assert env.ik_rejected and actions.error is actions.error_code is None
+
+
+def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
     w = instance("ruabench", "RUABenchWorld")
     w.planner_python, w.final_info, w.steps = sys.executable, None, 0
     monkeypatch.setitem(
@@ -449,7 +555,10 @@ def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
             [0],
             [False],
             [False],
-            {"chunk": {"executed_actions": [count]}, "success": [False]},
+            {
+                "chunk": {"executed_actions": [count], "elapsed_sim_time_s": [0]},
+                "success": [False],
+            },
         )
 
     w.env = NS(step=step)
@@ -489,8 +598,8 @@ def test_rua_sdk_base_conversion_and_mode_restore(monkeypatch):
         config=NS(environment=NS(robot=NS(motion={}))),
     )
 
-    def submit(owner, payload):
-        assert owner.action_mode == "ee_abs" and "kind" not in payload
+    def submit(payload):
+        assert env.action_mode == "ee_abs" and "kind" not in payload
         assert slot.actions.ik == "native"
         np.testing.assert_allclose(payload["values"][0, 0], [-1, 0, 0, 1, 0, 0, 0])
 

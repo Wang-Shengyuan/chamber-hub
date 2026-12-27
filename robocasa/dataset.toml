@@ -5,6 +5,12 @@ version = "1.0.1"
 description = "RoboCasa 1.0.1 kitchen environments (70 atomic including five aliases, 300 composite)"
 kind = "world"
 tasks = ["tasks/*"]
+official_tags = ["leaderboard_50"]
+
+# Leaderboard trial slots per kitchen task, sampled on the pretrain split.
+[defaults.chamber.episode_space]
+kind = "finite"
+count = 50
 
 [runtime]
 graphics = "egl"

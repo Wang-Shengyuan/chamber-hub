@@ -8,9 +8,10 @@ Raw joint control needs no policy weights, demonstrations or planner environment
 The default image installs the pinned SDK's cuRobo planner for `-a vlm-tools`.
 Use `--build-arg WITH_PLANNER=0` only for joint control. The adapter detects
 `$RUABENCH_ROOT/.venv-planner/bin/python`. Set `RUABENCH_PLANNER_PYTHON` for a
-different planner interpreter. The first `move_eef` checks that this interpreter
-can import cuRobo before starting IK. An unreachable target rejected before motion costs
-zero control steps and can be corrected in the same episode.
+different planner interpreter. Tool discovery verifies the cuRobo import before
+the first model turn. An IK rejection can be retried only when the SDK reports
+both zero executed actions and zero elapsed simulation time. Terminal observations
+and scores stay fixed until reset, including when online physics finished during inference.
 
 ## Setup
 

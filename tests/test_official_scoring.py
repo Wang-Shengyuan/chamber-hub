@@ -12,8 +12,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from chamber.cli.checkpoint import Checkpoint
 from chamber.rollout.adapters.task import native_world_config
-from chamber.scoring import score_runs
+from chamber.scoring import _episode_space_coverage, score_runs
 from chamber.spec.dataset import load_dataset
 from chamber.spec.resolve import resolve_task
 
@@ -53,6 +54,23 @@ def episode(task, success=True, **values):
         reward=float(success),
         **{"status": "ok", "seed": 0, **values},
     )
+
+
+@pytest.mark.parametrize(
+    "name,main,catalog", [("libero", 40, 130), ("robocasa", 50, 370)]
+)
+def test_official_episode_scope(name, main, catalog):
+    dataset = load_dataset(ROOT / name / "dataset.toml")
+    selected = dataset.task_dirs(dataset.official_tasks, tags=dataset.official_tags)
+    assert len(selected) == main and len(dataset.all_task_dirs()) == catalog
+    ids = [read(path / "task.toml")["task"]["name"] for path in selected]
+    plan = [{"task_id": task, "seed": i} for i in range(50) for task in ids]
+    partial = _episode_space_coverage(dataset, plan[:main])
+    assert partial["planned"] == main and partial["status"] == "partial"
+    full = _episode_space_coverage(dataset, plan)
+    assert full["planned"] == full["declared"] == main * 50
+    assert full["status"] == "full" and not full["incomplete_tasks"]
+    assert full["full_catalog"]["declared"] == catalog * 50
 
 
 def test_libero_budget_and_macro(tmp_path):
@@ -173,6 +191,11 @@ def test_robocasa_image_and_horizons():
 def test_robotwin_default_preserves_task_settings():
     tasks = load_dataset(ROOT / "robotwin/dataset.toml").task_dirs()
     assert len(tasks) == 50
+    space = resolve_task(tasks[0]).meta.episode_space
+    assert space.kind == "unbounded" and space.groups["raw_seeds"] == "diagnostic"
+    assert space.groups["official_protocol"] == "expert_screened"
+    assert space.groups["episodes_per_task"] == 100
+    assert space.groups["config_names"] == ["demo_clean", "demo_randomized"]
     for path in tasks:
         world = read(path / "task.toml")["metadata"]["chamber"]["world"]
         task = resolve_task(path)
@@ -246,6 +269,31 @@ def test_robotwin_rejects_ambiguous_and_conflicting_config(monkeypatch):
             score(rows)
     with pytest.raises(ValueError, match="conflicting config_name"):
         score([dict(hard, reset_info={"config_name": "demo_clean"})])
+
+
+def test_robotwin_raw_seeds_are_not_screened_manifests(monkeypatch):
+    score = load(monkeypatch, "metric", "robotwin").score
+    rows = [
+        episode(
+            path.name,
+            config_name="demo_clean",
+            scene_seed=33,
+            native_scores={"scene_plan": {"source": "raw"}},
+        )
+        for path in (ROOT / "robotwin/tasks").glob("robotwin-*")
+    ]
+    report = score(rows)
+    assert any("raw or unknown" in w for w in report["warnings"])
+    assert any("0/50 tasks have 100" in w for w in report["warnings"])
+    plan = {"source": "manifest", "sha256": "a" * 64, "count": 100}
+    fixed = dict(rows[0], native_scores={"scene_plan": plan})
+    by_config = score([fixed])["by_config"]["demo_clean"]
+    assert by_config["scene_sources"] == ["manifest"]
+    assert by_config["scene_manifests"][fixed["task_id"]]["sha256"] == plan["sha256"]
+    other = dict(fixed, native_scores={"scene_plan": dict(plan, sha256="b" * 64)})
+    for order in ([fixed, other], [other, fixed]):
+        with pytest.raises(ValueError, match="conflicting scene manifest"):
+            score(order)
 
 
 def test_robotwin_difficulties_and_collision(tmp_path):
@@ -336,6 +384,37 @@ def test_robodojo_make_toast_valid_layout_window(tmp_path):
     assert report["by_task"]["make_toast"] == {"score": 99, "success_rate": 98}
 
 
+def test_robodojo_checkpoint_after_skipping_unstable_first_layout(tmp_path):
+    journal = object.__new__(Checkpoint)
+    journal.path = tmp_path / "episodes.jsonl"
+    journal.context, journal.attempts = {}, {}
+    journal.item = lambda req: {"task_id": req.task_id, "seed": req.seed}
+    for suffix in ("", "-random"):
+        task_id = "robodojo/robodojo-make-toast" + suffix
+        for i in reversed(range(25)):
+            info = {"layout": i + 1, "layout_index": i}
+            result = SimpleNamespace(success=True, reset_info=info, reward=1.0)
+            journal.record(SimpleNamespace(task_id=task_id, seed=i), result, None, 0.1)
+    report = score_runs([tmp_path], dataset=ROOT / "robodojo")["official_score"]
+    assert report["score"] == report["success_rate"] == 100.0
+    assert all(not any(d.values()) for d in report["layout_diagnostics"].values())
+
+
+def test_robodojo_ambiguous_or_conflicting_layouts(monkeypatch):
+    score = load(monkeypatch, "metric", "robodojo").score
+    first = episode("build_tower", seed=0, layout=1, layout_index=0)
+    for rows, message in [
+        ([first, dict(first, layout=2)], "slot 0 assigned to multiple layouts"),
+        ([dict(first, reset_info={"layout_index": 1})], "conflicting layout_index"),
+        ([dict(first, reset_info={"layout": 2})], "conflicting layout"),
+        ([episode("build_tower", seed=0, layout=1)], "missing layout_index"),
+        ([dict(first, layout_index=0.5)], "invalid layout_index"),
+    ]:
+        for order in (rows, rows[::-1]):
+            with pytest.raises(ValueError, match=message):
+                score(order)
+
+
 def test_robodojo_rejects_reusing_a_bank_layout(monkeypatch):
     score = load(monkeypatch, "metric", "robodojo").score
     with pytest.raises(ValueError, match="layout 2 assigned to multiple slots"):
@@ -355,7 +434,7 @@ def test_robodojo_layout_order_is_independent_of_shard_order(tmp_path):
             "fasten_screws",
             i >= 50,
             seed=i,
-            reset_info={"layout": str(i)},
+            reset_info={"layout": str(i), "layout_index": i},
             raw_score=100 if i >= 50 else 0,
         )
         for i in range(55)
@@ -381,7 +460,13 @@ def test_robodojo_missing_failed_and_duplicate_layouts(tmp_path):
     rows[1].update(status="error", error="missing episode")
     # Later seeds and siblings must not replace the canonical failed trial.
     rows += [
-        episode("fasten_screws", layout="0", requested_seed=110, raw_score=100),
+        episode(
+            "fasten_screws",
+            layout="0",
+            layout_index=0,
+            requested_seed=110,
+            raw_score=100,
+        ),
         episode(
             "fasten_screws",
             reset_info={"layout": "3"},
@@ -391,7 +476,12 @@ def test_robodojo_missing_failed_and_duplicate_layouts(tmp_path):
             raw_score=100,
         ),
         episode(
-            "fasten_screws", layout=4, requested_seed=1, status="missing", raw_score=100
+            "fasten_screws",
+            layout=4,
+            layout_index=4,
+            requested_seed=1,
+            status="missing",
+            raw_score=100,
         ),
     ]
     report = run(tmp_path, "robodojo", rows)
@@ -408,12 +498,14 @@ def test_robodojo_prefers_seed_then_group_and_breaks_exact_ties(tmp_path):
     # planned sibling counts, regardless of which sibling has the higher score.
     first = episode(
         "build_tower",
-        reset_info={"layout": 0},
+        reset_info={"layout": 0, "layout_index": 0},
         requested_seed=7,
         group_index=1,
         raw_score=80,
     )
-    second = episode("build_tower", layout=1, requested_seed=9, raw_score=100)
+    second = episode(
+        "build_tower", layout=1, layout_index=1, requested_seed=9, raw_score=100
+    )
     rows = [
         first,
         dict(first, group_index=2, status="error"),
@@ -428,13 +520,17 @@ def test_robodojo_prefers_seed_then_group_and_breaks_exact_ties(tmp_path):
 
 
 def test_robodojo_each_variant_has_its_own_layout_window(tmp_path):
-    rows = [episode("push_T", seed=i, layout=i, raw_score=100) for i in range(1, 55)]
+    rows = [
+        episode("push_T", seed=i, layout=i, layout_index=i, raw_score=100)
+        for i in range(1, 55)
+    ]
     rows += [
         episode(
             "push_T_random",
             i >= 25,
             seed=30 + i,
             layout=i,
+            layout_index=i,
             raw_score=100 if i >= 25 else 0,
         )
         for i in range(30)
@@ -537,6 +633,59 @@ def test_geniesim_rejects_invalid_or_missing_budget(monkeypatch, value):
         native["POLICY_BUDGET_WEIGHTED"] = value
     with pytest.raises(ValueError, match="POLICY_BUDGET_WEIGHTED"):
         metric.score([episode("g2op_if_pick_block_color", native_scores=native)])
+
+
+def test_geniesim_unmonitored_task_preserves_diagnostic_summary(tmp_path):
+    row = episode(
+        "geniesim/g2op_spatial_stack_bowls",
+        native_scores={"E2E": 1, "STEPS": [{"name": "stack", "score": 1}]},
+    )
+    (tmp_path / "episodes.jsonl").write_text(json.dumps(row) + "\n")
+    with pytest.raises(ValueError, match="POLICY_BUDGET_WEIGHTED"):
+        score_runs([tmp_path], dataset=ROOT / "geniesim")
+    report = score_runs(
+        [tmp_path], dataset=ROOT / "geniesim", allow_metric_rejection=True
+    )
+    assert report["completed"] == 1 and report["official_score"] is None
+    assert "no native PolicyDispatchBudget monitor" in report["official_score_error"]
+
+
+def test_geniesim_preflight_reports_all_missing_evidence(monkeypatch):
+    metric = load(monkeypatch, "metric")
+    rows = [
+        episode(
+            "g2op_spatial_stack_bowls",
+            native_scores={"DEXHAND2_POLICY_BUDGET_WEIGHTED": 1},
+        ),
+        episode(
+            "g2crsbwuji_dexmanip_stack_bowls",
+            native_scores={"AGENT_BUDGET_WEIGHTED": 1},
+        ),
+        episode("g1op_s2r_ignored", status="missing"),
+    ]
+    messages = []
+    for order in (rows, rows[::-1]):
+        with pytest.raises(ValueError, match="POLICY_BUDGET_WEIGHTED") as exc:
+            metric.score(order)
+        messages.append(str(exc.value))
+    assert messages[0] == messages[1]
+    assert (
+        "no native PolicyDispatchBudget monitor: g2op_spatial_stack_bowls"
+        in messages[0]
+    )
+    assert (
+        "missing native Policy budget evidence: g2crsbwuji_dexmanip_stack_bowls"
+        in messages[0]
+    )
+    assert "ignored" not in messages[0]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_geniesim_nonfinite_progress_cannot_reach_aggregation(monkeypatch, bad):
+    score = load(monkeypatch, "metric").score
+    native = {"POLICY_BUDGET_WEIGHTED": 1, "STEPS": [{"score": bad}]}
+    with pytest.raises(ValueError, match="finite"):
+        score([episode("g2crsbwuji_dexmanip_stack_bowls", native_scores=native)])
 
 
 def test_geniesim_agent_calls_are_distinct_from_policy_dispatches(monkeypatch):

@@ -6,6 +6,18 @@ description = "RoboTwin 2.0 interactive bimanual manipulation (50 tasks)"
 kind = "world"
 tasks = ["tasks/*"]
 
+# Raw scene seeds are unbounded. Only a per-task, per-difficulty manifest
+# produced by plan_scene_seeds defines the 100 official episode indices.
+[defaults.chamber.episode_space]
+kind = "unbounded"
+
+[defaults.chamber.episode_space.groups]
+official_protocol = "expert_screened"
+manifest = "scene_seeds"
+episodes_per_task = 100
+config_names = ["demo_clean", "demo_randomized"]
+raw_seeds = "diagnostic"
+
 [defaults.chamber.world.adapter_kwargs]
 config_name = "demo_clean"
 

@@ -2,9 +2,12 @@
 
 import json
 import os
+import random
 import runpy
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
@@ -12,6 +15,8 @@ from chamber.registry import build_registry
 from chamber.rollout.action_spec import ActionSpec
 from chamber.rollout.adapters import load_adapter
 from chamber.rollout.adapters.task import native_world_config
+from chamber.rollout.adapters.worker import AdapterHandler
+from chamber.scoring import validate_record
 from chamber.spec.dataset import load_dataset
 from chamber.spec.resolve import resolve_task
 
@@ -55,6 +60,238 @@ def test_geniesim_catalog():
 
 def test_hub_registry_is_current():
     assert json.loads((ROOT / "registry.json").read_text()) == build_registry(ROOT)
+
+
+def test_early_submit_releases_eval_before_warm_reset(monkeypatch):
+    module = runpy.run_path(str(SUITE / "adapter.py"))
+    world = object.__new__(module["World"])
+    sdk = "geniesim_benchmark."
+    monkeypatch.setitem(
+        sys.modules,
+        sdk + "benchmark.task_benchmark",
+        NS(get_hook_callbacks=lambda _: ([], [], [], [])),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        sdk + "plugins.output_system",
+        NS(TaskEvaluation=lambda **kw: NS(start_policy_statistics=lambda env: None)),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        sdk + "utils.generalization_utils",
+        NS(apply_hdr_texture_generalization=None),
+    )
+    trees = []
+
+    class Env:
+        active = None
+        task = NS()
+
+        def set_current_task(self, index):
+            assert self.active is None and not self._placeholders
+            self.index = index
+
+        def reset(self):
+            self.tree = NS(index=self.index, starts=0, updates=0)
+            trees.append(self.tree)
+            return self.index, random.random(), np.random.rand()
+
+        def do_eval_action(self):
+            # SDK ActionManager ignores re-starts of a busy, same-name slot.
+            if self.active is None:
+                self.active = self.tree
+                self.active.starts += 1
+
+        def finish_on_current_frame(self):
+            self.active.updates += 1
+
+        def cancel_action(self, slot):
+            assert slot == "eval"
+            self.active = None
+
+        def get_camera_gen_config(self):
+            return {}
+
+        def set_depth_status(self, value):
+            pass
+
+        set_infer_status = set_depth_status
+
+    env = Env()
+    world.instance = None
+    world.episodes = [(0, 0), (0, 1)]
+    world.bench = NS(
+        env=env,
+        task_config={},
+        args=NS(seed=13, task_name="same", sub_task_name="task"),
+    )
+    world._load = lambda instance: setattr(world, "instance", instance)
+    world._run = lambda fn, *args: fn(*args)
+    world._observe = lambda raw: raw
+    world._score = lambda: world.verdict.update(episode=env.active.index)
+    world.spec = {"observation_spec": {}}
+    before = random.getstate(), np.random.get_state()
+    world.reset(0)
+    env._placeholders["old"] = world.camera_cache["old"] = True
+    assert world.grade()["episode"] == 0 and env.active is None
+    warm = world.reset(1)
+    assert not world.camera_cache and world.grade()["episode"] == 1
+    assert [(t.starts, t.updates) for t in trees] == [(1, 1), (1, 1)]
+    world.instance = None
+    assert world.reset(1) == warm
+    world.reset(0)  # Abandon an active evaluation without grading it.
+    assert trees[2].updates == 0 and env.active is trees[3]
+    assert random.getstate() == before[0]
+    np.testing.assert_equal(np.random.get_state(), before[1])
+
+    def broken():
+        random.random()
+        np.random.rand()
+        raise RuntimeError("reset failed")
+
+    env.reset = broken
+    with pytest.raises(RuntimeError, match="reset failed"):
+        world.reset(1)
+    assert random.getstate() == before[0]
+    np.testing.assert_equal(np.random.get_state(), before[1])
+
+
+def test_kit_startup_failure_restores_rng(monkeypatch):
+    cls = runpy.run_path(str(SUITE / "adapter.py"))["World"]
+    before = random.getstate(), np.random.get_state()
+
+    def boot(name):
+        random.seed(12)
+        np.random.seed(42)
+        raise RuntimeError("boot failed")
+
+    monkeypatch.setitem(cls.__init__.__wrapped__.__globals__, "_boot", boot)
+    with pytest.raises(RuntimeError, match="boot failed"):
+        cls("task")
+    assert random.getstate() == before[0]
+    np.testing.assert_equal(np.random.get_state(), before[1])
+
+
+@pytest.mark.parametrize("stop,expected", [(True, 1), (False, 13), (None, 13)])
+def test_wok_tool_stops_and_freezes_native_success(monkeypatch, stop, expected):
+    monkeypatch.syspath_prepend(str(SUITE))
+    from wuji import WujiWorld
+
+    world = object.__new__(WujiWorld)
+    world.dispatches, world.started = 0, time.monotonic()
+    world.tool_positions = [0] * 54
+    world._observe = dict
+    evaluations = []
+
+    class Wok:
+        count, done = 0, False
+
+        def advance(self, row):
+            self.count += 1
+            self.done = self.count == 13  # wok_below_table
+
+        def score(self):
+            return {"success": not self.done, "reward": int(not self.done)}
+
+        def evaluate(self, dispatches, duration):
+            evaluations.append(self.count)
+            value = int(not self.done)
+            return {
+                "result": {
+                    "scores": {
+                        "STEPS": [{"name": "food_toss", "score": value}],
+                        "E2E": value,
+                        "POLICY_BUDGET_WEIGHTED": value,
+                    }
+                },
+                "valid": True,
+            }
+
+    world.sim = Wok()
+    world.reset = lambda seed, options: {"proprio": world.tool_positions}
+    worker = AdapterHandler(world, max_steps=20)
+    options = {"_chamber_agent_session": True}
+    if stop is not None:
+        options["_chamber_stop_on_success"] = stop
+    worker.reset(0, options)
+    result = worker.step_chunk(
+        [{"_chamber_tool": "wait_steps", "arguments": {"steps": 20}}]
+    )
+    assert result["applied_steps"] == world.sim.count == expected
+    assert world.dispatches == 1 and evaluations == [expected]
+    world.sim.done = True
+    world.grade()["native_scores"]["STEPS"].clear()
+    grade = worker.verify()
+    assert grade["success"] is bool(stop)
+    assert (
+        grade["native_scores"]["E2E"]
+        == grade["native_scores"]["STEPS"][0]["score"]
+        == int(bool(stop))
+    )
+    assert evaluations == [expected]
+
+
+def test_isaac_tool_success_skips_final_checker_update():
+    world = object.__new__(runpy.run_path(str(SUITE / "adapter.py"))["World"])
+    world.spec = {"fields": [{"name": "arm", "size": 1}], "robot_spec": {"arms": {}}}
+    world.tool_positions = [0]
+    world._run = lambda fn, *args: fn(*args)
+    world.has_depth, world.finished = True, False
+    world._observe = lambda obs: obs
+    released = []
+    world.bench = NS(
+        env=NS(
+            policy_dispatch_count=0,
+            set_policy_step_info=lambda **kw: None,
+            cancel_action=released.append,
+            set_depth_status=lambda _: None,
+            set_infer_status=lambda _: None,
+            get_observation=lambda: {"terminal": True},
+        )
+    )
+    world.verdict = {"success": True, "native_scores": {"E2E": 1}}
+    world._step = lambda *args: ({}, 1, False, False, {"success": True})
+    (result,) = world.execute_command(
+        "wait_steps", {"steps": 20}, 20, stop_on_success=True
+    )
+    assert result[-1]["applied_steps"] == 1 and result[0]["terminal"]
+    assert released == ["eval"] and world.grade()["native_scores"]["E2E"] == 1
+
+
+def test_native_receipt_is_detached_finite_json():
+    m = runpy.run_path(str(SUITE / "adapter.py"))
+    result = {
+        "scores": {
+            "STEPS": [{"name": "Solve", "score": np.float32(1)}],
+            "E2E": np.int64(1),
+        },
+        "weighted_scoring_metric": "POLICY_BUDGET_WEIGHTED",
+        "budget_evidence": {"source": "native_runner", "accepted_batches": np.int64(1)},
+        "policy_budget_scoring": {"over_budget": np.bool_(False), "factor": None},
+    }
+    scores = m["native_scores"](result, 1, valid=np.bool_(True))
+    validate_record(
+        {
+            "task_id": "rubik",
+            "seed": 0,
+            "status": "ok",
+            "success": True,
+            "native_scores": scores,
+        }
+    )
+    assert json.loads(json.dumps(scores, allow_nan=False)) == scores
+    assert scores["valid"] is True and scores["STEPS"][0]["name"] == "Solve"
+    assert scores["budget_evidence"]["source"] == "native_runner"
+    result["scores"]["STEPS"][0]["score"] = 0
+    assert scores["STEPS"][0]["score"] == 1
+    for bad in (np.inf, -np.inf, np.float32(np.nan)):
+        result["budget_evidence"]["accepted_batches"] = bad
+        with pytest.raises(ValueError, match="budget_evidence.accepted_batches"):
+            m["native_scores"](result, 1)
+    invalid = m["native_verdict"](
+        {"scores": {"STEPS": [], "E2E": None}}, 0, valid=False
+    )
+    assert invalid["native_scores"]["valid"] is False and invalid["raw_score"] == 0
 
 
 def test_native_stage_horizons():

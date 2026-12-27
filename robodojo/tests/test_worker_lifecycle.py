@@ -174,6 +174,12 @@ def test_mixed_batch_skips_rejected_lanes_and_respects_filtered_bank(layout_worl
         world.reset_batch([2, 3])
 
 
+def test_duplicate_bank_id_cannot_fill_two_slots(layout_world):
+    layout_world.env.seed_manager.seed_list = [1, 1]
+    with pytest.raises(RuntimeError, match="duplicate physical layout"):
+        layout_world.reset(1)
+
+
 def test_rejected_support_discard_is_replaced_before_policy_reset(layout_world):
     world = layout_world
     world.task_name = "make_kong"

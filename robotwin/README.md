@@ -50,6 +50,11 @@ models evaluating that task and difficulty. Use the same zero-based episode
 indices across shards. The adapter rejects duplicates, out-of-range indices
 and individual scene overrides. Replaying an index selects the same scene
 regardless of worker history. Direct seed resets without a plan skip screening.
+For each difficulty the official target is 50 tasks × 100 screened scenes.
+The journal records raw seeds as diagnostic and identifies each fixed list
+by its length and SHA-256 digest of the compact JSON array. Compare each
+digest with the corresponding expert-screened list before reporting results.
+Supplying a fixed list alone does not certify expert success.
 Scoring rejects completed episodes with different requested seeds that share
 the same scene within a task and difficulty.
 

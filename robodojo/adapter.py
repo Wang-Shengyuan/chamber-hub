@@ -309,9 +309,13 @@ class RoboDojoWorld:
             if valid and hasattr(env, "check_support_arm_stable"):
                 valid = self._check_support_motion(valid)
                 ready = None
-            self._valid_layouts.extend(
-                candidates[i] for i in valid if i < len(candidates)
-            )
+            accepted = [candidates[i] for i in valid if i < len(candidates)]
+            resolved = self._valid_layouts + accepted
+            if len(set(resolved)) != len(resolved):
+                raise RuntimeError(
+                    f"{self.task_name}: duplicate physical layout in bank"
+                )
+            self._valid_layouts = resolved
             self._next_candidate += len(candidates)
 
         layouts = [self._valid_layouts[slot] for slot in slots]

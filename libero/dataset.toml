@@ -5,6 +5,7 @@ version = "1.0"
 description = "Official LIBERO interactive tasks (130)"
 kind = "world"
 tasks = ["tasks/*/*"]
+official_tags = ["leaderboard_40"]
 
 [runtime]
 graphics = "egl"

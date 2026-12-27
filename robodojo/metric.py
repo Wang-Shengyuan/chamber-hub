@@ -68,27 +68,42 @@ def average(values):
     return {key: fmean(v[key] for v in values) for key in ("score", "success_rate")}
 
 
+def _layout_id(row, key):
+    """Check both the journal and the original reset receipt before deduplication."""
+    values = set()
+    for source in (row, row.get("reset_info") or {}):
+        value = source.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{row['task_id']}: invalid {key} {value!r}")
+        values.add(value)
+    if len(values) > 1:
+        raise ValueError(f"{row['task_id']}: conflicting {key} values")
+    return next(iter(values), None)
+
+
 def _trial(row, layout_count):
-    info = row.get("reset_info") or {}
     seed = row.get("requested_seed")
     if seed is None:
         seed = row.get("seed")
     # layout is the original bank ID. layout_index counts only valid layouts.
-    physical = row.get("layout")
-    if physical is None:
-        physical = info.get("layout")
-    layout = row.get("layout_index")
+    physical = _layout_id(row, "layout")
+    layout = _layout_id(row, "layout_index")
     if layout is None:
-        layout = info.get("layout_index")
-    if layout is None:
-        layout = physical
-    if layout is None:
+        # A legacy bank ID is only unambiguous when it agrees with the plan.
+        # Missing/failed resets may have only a planned seed.
+        if physical is not None and (
+            seed is None or physical != int(seed) % layout_count
+        ):
+            raise ValueError(
+                f"{row['task_id']}: ambiguous layout {physical}, missing layout_index"
+            )
         if seed is None:
             raise ValueError(f"{row['task_id']}: missing layout and requested seed")
         layout = int(seed) % layout_count
-    layout = int(layout)
-    if layout < 0:
-        raise ValueError(f"{row['task_id']}: negative layout {layout}")
     group = row.get("group_index")
     status = row.get("status", "ok")
     missing = status == "missing" or row.get("error") == "missing episode"
@@ -115,7 +130,7 @@ def _variant(name, rows, limit):
     count = meta["episode_space"]["count"]
     if count != limit:
         raise ValueError(f"{name}: expected {limit} official layouts, got {count}")
-    bank_ids = {}
+    bank_ids, slot_ids = {}, {}
     slots, duplicates = {}, set()
     missing = set(range(limit))
     for layout, _, _, recorded, points, success, physical in sorted(
@@ -123,6 +138,8 @@ def _variant(name, rows, limit):
     ):
         if physical >= 0 and bank_ids.setdefault(physical, layout) != layout:
             raise ValueError(f"{name}: layout {physical} assigned to multiple slots")
+        if physical >= 0 and slot_ids.setdefault(layout, physical) != physical:
+            raise ValueError(f"{name}: slot {layout} assigned to multiple layouts")
         if layout in slots:
             duplicates.add(layout)
             continue
