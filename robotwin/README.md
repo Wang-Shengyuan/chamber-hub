@@ -1,6 +1,6 @@
 # RoboTwin 2.0
 
-50 interactive tasks share one Chamber adapter. The simulator loads RoboTwin scenes and assets directly. No demonstrations, recorded trajectories or expert rollout are required.
+50 interactive tasks share one Chamber adapter. The simulator loads RoboTwin scenes and assets directly. Expert rollouts are used only when preparing a screened evaluation plan.
 
 ## Run locally
 
@@ -27,13 +27,31 @@ Select the physical GPU available on your machine. Set both GPU variables before
 ## Interface
 
 - Default `demo_clean`. Set `config_name = "demo_randomized"` in the adapter kwargs for randomized scenes with background textures and clutter. Evaluation requires the numbered textures in `assets/background_texture/unseen`. An empty directory causes upstream scene setup to fail.
-- Use one world per worker process. RoboTwin resolves some paths against the current directory and uses process-wide RNGs. Each reset closes the previous task and creates one new scene. Object A/B tasks identify the selected models in reset info.
+- Use one world per worker process. RoboTwin resolves some paths against the current directory and uses process-wide RNGs. Each reset closes the previous task and creates one new scene. Both A/B tasks name the moving and reference objects in the public reset instruction. Reset info retains the original model IDs.
 - Reset uses the episode seed for scene generation unless you supply a separate integer, e.g. `reset(seed=42, options={"scene_seed": 7, "allowed_seed_range": [5, 9]})`. Reset info keeps `seed` and `requested_seed` at 42 and reports the accepted `scene_seed`.
-- Set `allowed_seed_range = [lo, hi]` in adapter kwargs to restrict the inclusive unsigned 32-bit seed range. Reset options can only narrow it. After `UnStableError` the adapter tries up to nine subsequent seeds and fails before crossing the upper bound, without wrapping.
+- Set `allowed_seed_range = [lo, hi]` in adapter kwargs to restrict the inclusive unsigned 32-bit seed range. Reset options can only narrow it. Single resets propagate `UnStableError` so they cannot accidentally consume a neighbouring episode's scene.
 - Send 14 absolute qpos targets in left then right order. Each arm takes six joint angles in radians and a gripper opening from 0 (closed) to 1 (open). Proprioception uses measured arm positions and RoboTwin's gripper values in the same order.
-- Observations include 320 × 240 RGB from head, left wrist, right wrist and front cameras. Images use the native top-down row order. Each step calls `take_action` and scores `check_success()` as 0 or 1. The official per-task step limit truncates unsuccessful episodes.
+- For either arm the grasp center lies 0.12 m along the local +X axis from the EE pose reported by observations and targeted by `move_eef`. See `robot_spec.arms` for the offset and frame.
+- Observations include 320 × 240 RGB from head, left wrist, right wrist and front cameras. Images use the native top-down row order. Joint and EE actions preserve RoboTwin's native interpolation checks and latched success, including in blind sessions. The official per-task step limit truncates unsuccessful episodes.
 - The graders for `open_laptop`, `place_object_scale` and `put_object_cabinet` expect the arm selection or initial height normally recorded by the expert. The adapter computes those fields from the initial scene using the same pose tests before the first action.
 - Regenerate with `python generate_tasks.py`. The task name is `robotwin-` plus the official ID with underscores replaced by hyphens. Horizons follow `task_config/_eval_step_limit.yml`.
+
+## Planning unique evaluation scenes
+
+Prepare a separate list for each task and difficulty before sharding. In the
+simulator environment, call `world.plan_scene_seeds(start=100000, count=100)`
+on a dedicated world for that task and config (upstream seed group 0).
+The planner visits candidates once in ascending order, skips unstable scenes
+and requires both expert planning and task success. It raises if the allowed
+range or attempt budget runs out. Unexpected simulator errors propagate.
+
+Save the returned list as the `scene_seeds` adapter kwarg for all workers and
+models evaluating that task and difficulty. Use the same zero-based episode
+indices across shards. The adapter rejects duplicates, out-of-range indices
+and individual scene overrides. Replaying an index selects the same scene
+regardless of worker history. Direct seed resets without a plan skip screening.
+Scoring rejects completed episodes with different requested seeds that share
+the same scene within a task and difficulty.
 
 ## Optional worker optimizations
 

@@ -2,7 +2,7 @@ schema_version = "1.1"
 
 [task]
 name = "robotwin/robotwin-place-a2b-left"
-description = "Place object A to the left of object B."
+description = "Place the first object named at reset to the left of the second object."
 
 [metadata.chamber]
 format = "chamber/0.4"

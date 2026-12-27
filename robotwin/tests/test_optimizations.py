@@ -1,5 +1,6 @@
 """Exercise upstream API boundaries without a simulator or assets."""
 
+import random
 import runpy
 import sys
 import weakref
@@ -148,7 +149,11 @@ def runtime(tmp_path, monkeypatch):
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     return SimpleNamespace(
-        world=lambda **kw: make_world("demo", **kw), base=base, task=Task, calls=calls
+        world=lambda **kw: make_world("demo", **kw),
+        base=base,
+        task=Task,
+        calls=calls,
+        unstable_error=UnStableError,
     )
 
 
@@ -172,7 +177,9 @@ def test_clutter_ranges_are_fresh_across_reused_scenes_and_retries(runtime):
     runtime.task.setup_demo = setup
     runtime.task.unstable = 4
     world = runtime.world(reuse_renderer=True)
-    world.reset(4)
+    with pytest.raises(runtime.unstable_error):
+        world.reset(4)
+    world.reset(5)
     world.reset(6)
     assert ranges == [(10, -1, 1, 6), (5, 10, 1, 13)] * 3
     assert clutter.__defaults__ == (10, [-2, 2], [-1, 1])
@@ -304,7 +311,9 @@ def test_invalid_constructor_seed_range(runtime, bounds):
 def test_independent_scene_seed_and_narrowing(runtime):
     runtime.task.unstable = 4
     world = runtime.world(allowed_seed_range=[3, 6])
-    info = world.reset(99, {"scene_seed": 4, "allowed_seed_range": [4, 5]})["info"]
+    with pytest.raises(runtime.unstable_error):
+        world.reset(99, {"scene_seed": 4, "allowed_seed_range": [4, 5]})
+    info = world.reset(99, {"scene_seed": 5, "allowed_seed_range": [4, 5]})["info"]
     assert info["seed"] == info["requested_seed"] == 99
     assert info["scene_seed"] == 5
     assert world.reset(3)["info"]["scene_seed"] == 3
@@ -322,24 +331,73 @@ def test_independent_scene_seed_and_narrowing(runtime):
 def test_no_retry_past_scene_bound(runtime, limit):
     runtime.task.unstable = limit
     world = runtime.world()
-    with pytest.raises(ValueError, match="allowed_seed_range"):
+    with pytest.raises(runtime.unstable_error):
         world.reset(42, {"scene_seed": limit, "allowed_seed_range": [0, limit]})
     assert [s for op, s in runtime.calls if op == "setup"] == [limit]
     world.close()
 
 
-def test_unstable_keeps_original_seed_sequence(runtime):
+def test_unstable_never_borrows_adjacent_seed(runtime):
     runtime.task.unstable = 4
     world = runtime.world(reuse_renderer=True, lazy_planner=True)
-    result = world.reset(4)
+    before = random.getstate()
+    with pytest.raises(runtime.unstable_error):
+        world.reset(4)
+    assert world.env is None and random.getstate() == before
+    result = world.reset(5)
+    assert random.getstate() == before
     assert result["info"] == {
         "task_name": "demo",
-        "seed": 4,
-        "requested_seed": 4,
+        "seed": 5,
+        "requested_seed": 5,
         "scene_seed": 5,
         "config_name": "demo_clean",
     }
     assert [s for op, s in runtime.calls if op == "setup"] == [4, 5]
+    world.close()
+
+
+def test_expert_seed_plan_replays_across_workers_and_shards(runtime):
+    def play_once(self):
+        self.plan_success = self.scene.actor != 6
+        self.take_action_cnt = 0 if self.scene.actor == 7 else 2
+
+    runtime.task.play_once = play_once
+    runtime.task.unstable = 4
+    planner = runtime.world(allowed_seed_range=[4, 8])
+    plan = planner.plan_scene_seeds(start=4, count=2)
+    assert plan == [5, 8]
+    assert planner.env is None
+    assert [s for op, s in runtime.calls if op == "close"] == [4, 5, 6, 7, 8]
+    a, b = runtime.world(scene_seeds=plan), runtime.world(scene_seeds=plan)
+    try:
+        assert b.reset(1)["info"]["scene_seed"] == 8
+        assert a.reset(0)["info"]["scene_seed"] == 5
+        assert b.reset(0)["info"]["scene_seed"] == 5
+        with pytest.raises(ValueError, match="index"):
+            a.reset(2)
+        with pytest.raises(ValueError, match="override"):
+            b.reset(1, {"scene_seed": 5})
+        with pytest.raises(ValueError, match="unique"):
+            runtime.world(scene_seeds=[5, 5])
+        with pytest.raises(RuntimeError, match="Only 1/2"):
+            planner.plan_scene_seeds(start=8, count=2)
+    finally:
+        a.close()
+        b.close()
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_public_object_instruction(runtime, side):
+    runtime.task.task_name = f"place_a2b_{side}"
+    runtime.task.selected_modelname_A = "057_toycar"
+    runtime.task.selected_modelname_B = "112_tea-box"
+    world = runtime.world()
+    obs = world.reset()
+    assert obs["instruction"] == f"Place the toy car to the {side} of the tea box."
+    assert obs["info"]["A"] == "057_toycar"
+    runtime.task.selected_modelname_A = "047_mouse"
+    assert "the mouse" in world.reset(1)["instruction"]
     world.close()
 
 

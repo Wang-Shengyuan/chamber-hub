@@ -37,8 +37,14 @@ TASKS = {
     "open_microwave": (1500, "Open the microwave."),
     "pick_diverse_bottles": (400, "Pick up both bottles, one with each arm."),
     "pick_dual_bottles": (400, "Pick up both bottles, one with each arm."),
-    "place_a2b_left": (400, "Place object A to the left of object B."),
-    "place_a2b_right": (400, "Place object A to the right of object B."),
+    "place_a2b_left": (
+        400,
+        "Place the first object named at reset to the left of the second object.",
+    ),
+    "place_a2b_right": (
+        400,
+        "Place the first object named at reset to the right of the second object.",
+    ),
     "place_bread_basket": (
         700,
         "Put the bread in the basket. If there are two pieces, pick them up simultaneously with both arms.",

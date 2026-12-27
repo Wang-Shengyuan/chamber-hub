@@ -7,7 +7,7 @@ description = "Pick up the mallet and strike all xylophone keys from left to rig
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 55 }
+episode_space = { kind = "finite", count = 50 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

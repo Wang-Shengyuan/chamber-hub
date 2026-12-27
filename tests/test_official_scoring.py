@@ -249,6 +249,21 @@ def test_robotwin_difficulties_and_collision(tmp_path):
     assert sum("Duplicate scene_seed" in w for w in report["warnings"]) == 1
 
 
+def test_robotwin_rejects_adjacent_episode_scene_collision(monkeypatch):
+    score = load(monkeypatch, "metric", "robotwin").score
+    rows = [
+        episode(
+            "lift_pot",
+            seed=i,
+            reset_info={"scene_seed": 5, "config_name": "demo_clean"},
+        )
+        for i in (4, 5)
+    ]
+    for order in (rows, rows[::-1]):
+        with pytest.raises(ValueError, match="scene_seed 5 reused"):
+            score(order)
+
+
 def test_robodojo_pairs_before_dimension_macro(tmp_path):
     rows = [
         episode("robodojo/robodojo-stack-bowls", raw_score=80),
@@ -261,8 +276,8 @@ def test_robodojo_pairs_before_dimension_macro(tmp_path):
         episode("general_pickup", False, raw_score=50),
     ]
     report = run(tmp_path, "robodojo", rows)
-    assert report["by_dimension"]["Generalization"] == {"score": 40, "success_rate": 50}
-    assert report["score"] == (40 + 10 + 30 + 40 + 50) / 5
+    assert report["by_dimension"]["Generalization"] == {"score": 50, "success_rate": 50}
+    assert report["score"] == (50 + 10 + 30 + 40 + 50) / 5
     assert report["success_rate"] == 10 and report["warnings"]
     configs = [
         episode(p.name, raw_score=100)
@@ -272,21 +287,49 @@ def test_robodojo_pairs_before_dimension_macro(tmp_path):
     report = run(tmp_path, "robodojo", configs)
     assert len(report["by_task"]) == 42 and report["score"] == 100
     assert len(report["by_dimension"]) == 5
-    full = [
-        dict(r, seed=i)
-        for r in configs
-        for i in range(
-            25
-            if r["task_id"].endswith("-random")
-            or (ROOT / "robodojo/tasks" / (r["task_id"] + "-random")).is_dir()
-            else 50
-        )
-    ]
+    full = []
+    counts = Counter()
+    for path in (ROOT / "robodojo/tasks").glob("*/task.toml"):
+        count = read(path)["metadata"]["chamber"]["episode_space"]["count"]
+        counts[count] += 1
+        full.extend(episode(path.parent.name, seed=i) for i in range(count))
+    assert counts == {25: 24, 50: 30}
     assert len(full) == 2100
     report = run(
         tmp_path, "robodojo", full + [episode("push_T", False, seed=25, raw_score=0)]
     )
     assert not report["warnings"] and report["score"] == 100
+
+
+def test_robodojo_make_toast_valid_layout_window(tmp_path):
+    # Two rejected bank IDs precede the last official slot. Both variants
+    # still contribute 25 trials even if the source reports only 50 points.
+    rows = [
+        episode(
+            name, seed=i, raw_score=50, reset_info={"layout": i + 2, "layout_index": i}
+        )
+        for name in ("make_toast", "make_toast_random")
+        for i in range(25)
+    ]
+    report = run(tmp_path, "robodojo", rows[::-1])
+    assert report["by_task"]["make_toast"] == {"score": 100, "success_rate": 100}
+    assert not any(report["layout_diagnostics"]["make_toast"].values())
+    rows[-1].update(success=False, reward=0.5)
+    report = run(tmp_path, "robodojo", rows)
+    assert report["by_task"]["make_toast"] == {"score": 99, "success_rate": 98}
+
+
+def test_robodojo_rejects_reusing_a_bank_layout(monkeypatch):
+    score = load(monkeypatch, "metric", "robodojo").score
+    with pytest.raises(ValueError, match="layout 2 assigned to multiple slots"):
+        score(
+            [
+                episode(
+                    "build_tower", seed=i, reset_info={"layout": 2, "layout_index": i}
+                )
+                for i in (0, 1)
+            ]
+        )
 
 
 def test_robodojo_layout_order_is_independent_of_shard_order(tmp_path):
@@ -313,8 +356,8 @@ def test_robodojo_layout_order_is_independent_of_shard_order(tmp_path):
 
 def test_robodojo_missing_failed_and_duplicate_layouts(tmp_path):
     rows = [
-        episode("fasten_screws", requested_seed=55 + i, group_index=1, raw_score=100)
-        for i in range(55)
+        episode("fasten_screws", requested_seed=50 + i, group_index=1, raw_score=100)
+        for i in range(50)
         if i != 2  # Missing even as a placeholder.
     ]
     rows[0].update(status="error")
@@ -325,7 +368,7 @@ def test_robodojo_missing_failed_and_duplicate_layouts(tmp_path):
         episode(
             "fasten_screws",
             reset_info={"layout": "3"},
-            requested_seed=58,
+            requested_seed=53,
             group_index=0,
             status="error",
             raw_score=100,
@@ -338,7 +381,7 @@ def test_robodojo_missing_failed_and_duplicate_layouts(tmp_path):
     assert report == run(tmp_path, "robodojo", rows[::-1])
     assert report["score"] == report["success_rate"] == 90
     diagnostics = report["layout_diagnostics"]["fasten_screws"]
-    assert diagnostics["excess"] == list(range(50, 55))
+    assert diagnostics["excess"] == []
     assert diagnostics["duplicates"] == [0, 3, 4]
     assert diagnostics["missing"] == [1, 2, 4]
 
@@ -363,14 +406,20 @@ def test_robodojo_prefers_seed_then_group_and_breaks_exact_ties(tmp_path):
     ]
     report = run(tmp_path, "robodojo", rows)
     assert report == run(tmp_path, "robodojo", rows[::-1])
-    assert report["by_task"]["build_tower"] == {"score": 40, "success_rate": 50}
+    assert report["by_task"]["build_tower"] == {"score": 50, "success_rate": 50}
     assert report["layout_diagnostics"]["build_tower"]["duplicates"] == [0, 1]
 
 
 def test_robodojo_each_variant_has_its_own_layout_window(tmp_path):
-    rows = [episode("push_T", seed=i, raw_score=100) for i in range(1, 55)]
+    rows = [episode("push_T", seed=i, layout=i, raw_score=100) for i in range(1, 55)]
     rows += [
-        episode("push_T_random", i >= 25, seed=30 + i, raw_score=100 if i >= 25 else 0)
+        episode(
+            "push_T_random",
+            i >= 25,
+            seed=30 + i,
+            layout=i,
+            raw_score=100 if i >= 25 else 0,
+        )
         for i in range(30)
     ]
     report = run(tmp_path, "robodojo", rows[::-1])

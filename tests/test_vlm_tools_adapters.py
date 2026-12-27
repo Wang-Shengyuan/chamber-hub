@@ -181,7 +181,7 @@ def dual_state():
 def test_robotwin_planner_and_raw_hold(tmp_path):
     w = instance("robotwin", "RoboTwinWorld")
     calls = []
-    w.root, w.agent_session = tmp_path, True
+    w.root = tmp_path
     w.env = NS(
         take_action=lambda row, action_type: calls.append((action_type, row)),
         check_success=lambda: False,
@@ -196,6 +196,44 @@ def test_robotwin_planner_and_raw_hold(tmp_path):
         calls[0][1], [1, 2, 3, 1, 0, 0, 0, 0.25, 1, 2, 3, 1, 0, 0, 0, 0.75]
     )
     assert calls[1][1].shape == (14,)
+
+
+def test_robotwin_move_eef_preserves_native_success_latch(tmp_path):
+    w = instance("robotwin", "RoboTwinWorld")
+    w.root = tmp_path
+    w._state = dual_state
+    ticks = []
+
+    def check_success():
+        return ticks == [1, 2]
+
+    def interpolate(row, action_type):
+        assert action_type == "ee" and w.env.check_success is check_success
+        for tick in (1, 2, 3):
+            ticks.append(tick)
+            if w.env.check_success():
+                w.env.eval_success = True
+                return
+
+    w.env = NS(
+        take_action=interpolate,
+        check_success=check_success,
+        eval_success=False,
+        take_action_cnt=1,
+        step_lim=1,
+    )
+    # Reproduce a blind session on adapters exposing the optional hook.
+    if hasattr(w, "set_agent_session"):
+        w.set_agent_session(True)
+    (transition,) = execute(w, "move_eef", DUAL)
+    assert ticks == [1, 2] and transition[1:4] == (1.0, True, False)
+    ticks.clear()
+    assert not check_success() and w.grade()["success"]
+    for arm in w.action_space_info()["robot_spec"]["arms"].values():
+        assert arm["tcp_frame"] == "ee" and arm["tcp_offset"] == [0.12, 0, 0]
+        assert (
+            "0.12 m" in arm["tcp_description"] and "local +X" in arm["tcp_description"]
+        )
 
 
 def test_dojo_batch_ee_keys_and_idle_partner():

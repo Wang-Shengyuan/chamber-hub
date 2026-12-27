@@ -7,7 +7,7 @@ description = "Lift the basket more than 8 cm, identify the target object on the
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 55 }
+episode_space = { kind = "finite", count = 50 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

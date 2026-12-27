@@ -1,9 +1,11 @@
 """One headless RoboDojo EvalEnv per Chamber worker (main thread)."""
 
 import os
+import random
 import sys
 import tempfile
-from contextlib import ExitStack
+import tomllib
+from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from functools import lru_cache, wraps
 from pathlib import Path
@@ -11,12 +13,40 @@ from unittest.mock import patch
 
 import numpy as np
 
+TASK_ROOT = Path(__file__).resolve().parent / "tasks"
 KEYS = (
     "left_arm_joint_state",
     "left_ee_joint_state",
     "right_arm_joint_state",
     "right_ee_joint_state",
 )
+
+
+@contextmanager
+def _preserve_rng():
+    # DescManager reseeds all three generators while binding layout descriptions.
+    python_state, numpy_state = random.getstate(), np.random.get_state()
+    torch = sys.modules.get("torch")
+    try:
+        with torch.random.fork_rng() if torch is not None else nullcontext():
+            yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+
+
+@lru_cache
+def _episode_count(task_name):
+    slug = "robodojo-" + task_name.lower().replace("_", "-")
+    path = TASK_ROOT / slug / "task.toml"
+    meta = tomllib.loads(path.read_text())["metadata"]["chamber"]
+    return meta["episode_space"]["count"]
+
+
+def _instruction(raw):
+    # ObsManager pairs the scene-specific goal with the public task rubric.
+    detail = raw.get("extra_info", {}).get("detailed_instruction")
+    return f"{raw['instruction']}\n\n{detail}" if detail else raw["instruction"]
 
 
 @lru_cache(maxsize=1)
@@ -205,6 +235,8 @@ class RoboDojoWorld:
     ):
         root = Path(os.environ["ROBODOJO_ROOT"]).resolve()
         self.task_name = task_name
+        self._valid_layouts = []
+        self._next_candidate = 0
         self.layout_dir = root / "Assets/Eval_Layout/RoboDojo/arx_x5/0"
         # EvalEnv builds its recorder and resume paths relative to cwd.
         # This process owns one world for its whole lifetime.
@@ -248,27 +280,96 @@ class RoboDojoWorld:
     def reset(self, seed=0, options=None):
         return self.reset_batch([seed], options)[0]
 
+    @_preserve_rng()
     def reset_batch(self, seeds, options=None):
         env = self.env
         if len(seeds) != self.num_envs:
             raise ValueError("expected one seed per lane")
-        count = len(env.seed_manager.seed_list)
-        if not count:
+        bank = env.seed_manager.seed_list
+        if not bank:
             raise RuntimeError(
                 f"No evaluation layouts for {self.task_name} in {self.layout_dir}"
             )
-        layouts = [int(seed) % count for seed in seeds]
-        env.reset(seed=layouts, options=options)
+        count = _episode_count(self.task_name)
+        slots = [int(seed) % count for seed in seeds]
+        # Resolve the same prefix on every worker, even for out-of-order shards.
+        # Sequential resets reuse the probe as the episode's initial state.
+        ready = None
+        while len(self._valid_layouts) <= max(slots):
+            start = self._next_candidate
+            candidates = bank[start : start + self.num_envs]
+            if not candidates:
+                raise RuntimeError(
+                    f"{self.task_name}: exhausted {len(bank)} layouts with only "
+                    f"{len(self._valid_layouts)} valid episodes (need {count})"
+                )
+            batch = candidates + [candidates[-1]] * (self.num_envs - len(candidates))
+            valid = self._reset_layouts(batch, options)
+            ready = batch
+            if valid and hasattr(env, "check_support_arm_stable"):
+                valid = self._check_support_motion(valid)
+                ready = None
+            self._valid_layouts.extend(
+                candidates[i] for i in valid if i < len(candidates)
+            )
+            self._next_candidate += len(candidates)
+
+        layouts = [self._valid_layouts[slot] for slot in slots]
+        if (
+            ready != layouts
+            and len(self._reset_layouts(layouts, options)) != self.num_envs
+        ):
+            raise RuntimeError(
+                f"{self.task_name}: previously valid layouts changed: {layouts}"
+            )
+        return [
+            dict(
+                obs,
+                info={"seed": seeds[i], "layout": layouts[i], "layout_index": slots[i]},
+            )
+            for i, obs in enumerate(self._observe())
+        ]
+
+    def _reset_layouts(self, layouts, options):
+        from utils.cluttered_generator import UnStableError
+
+        env = self.env
+        try:
+            env.reset(seed=layouts, options=options)
+        except UnStableError:
+            return []
+        # EvalEnv raises only for an entirely unstable batch. In mixed batches
+        # the layout manager marks rejected lanes as ended and unsuccessful.
+        valid = [
+            i
+            for i in range(self.num_envs)
+            if env.success[i] and not env.end_flag[i] and i not in env.unstable_envs
+        ]
         env.run_reward()
         if hasattr(env, "get_score"):
             env.get_score()
         if getattr(env, "interact", False) and hasattr(env, "query_support_arm_traj"):
-            for i in range(self.num_envs):
+            for i in valid:
                 env.query_support_arm_traj(env_idx=i)
-        return [
-            dict(obs, info={"seed": seeds[i], "layout": layouts[i]})
-            for i, obs in enumerate(self._observe())
-        ]
+        return valid
+
+    def _check_support_motion(self, lanes):
+        # make_kong can reject a layout only after the opponent's discard.
+        # Hold the target arms still for this probe, then reset before policy use.
+        env = self.env
+        states = self._observe(render=False)
+        holds = {
+            i: dict(zip(KEYS, np.split(states[i]["proprio"], [6, 7, 13]), strict=True))
+            for i in lanes
+        }
+        for _ in range(env.step_lim):
+            pending = [i for i in lanes if not env.support_checked[i]]
+            if not pending:
+                break
+            env.take_action_batch([holds[i] for i in pending], env_idx_list=pending)
+        if any(not env.support_checked[i] for i in lanes):
+            raise RuntimeError(f"{self.task_name}: support motion did not complete")
+        return [i for i in lanes if i not in env.unstable_envs]
 
     def _observe(self, render=True):
         manager = self.env.obs_manager
@@ -303,7 +404,7 @@ class RoboDojoWorld:
                     ),
                     robot_state={"frame": "world", "arms": arms},
                     proprio=joints.tolist(),
-                    instruction=raw["instruction"],
+                    instruction=_instruction(raw),
                 )
             )
         self.observations = result if render else None
@@ -411,11 +512,13 @@ class RoboDojoWorld:
         grades = []
         for i in range(len(rewards)):
             success = bool(rewards[i] > 0.999 and env.success[i])
-            score = float(scores[i]) if scores is not None else 100.0 * success
+            score = 100.0 if success else 0.0
+            if not success and scores is not None:
+                score = float(scores[i])
             grades.append(
                 {
                     "success": success,
-                    "reward": 1.0 if success else float(np.clip(score / 100, 0, 1)),
+                    "reward": float(np.clip(score / 100, 0, 1)),
                     "raw_score": score,
                     "steps": env.take_action_cnt[i],
                 }

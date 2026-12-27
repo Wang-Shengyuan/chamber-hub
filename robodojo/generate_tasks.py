@@ -184,14 +184,18 @@ TASKS = {
 }
 
 
+def episode_count(task):
+    return 25 if task.endswith("_random") or task + "_random" in TASKS else 50
+
+
 def main():
     # Use exactly SeedManager.init_eval's bank for the adapter's eval seed 0.
     bank = Path(os.environ["ROBODOJO_ROOT"]) / "Assets/Eval_Layout/RoboDojo/arx_x5/0"
     counts = Counter(
         m[1] for p in bank.iterdir() if (m := re.fullmatch(r"(.+)_\d+\.json", p.name))
     )
-    if missing := TASKS.keys() - counts.keys():
-        raise ValueError(f"Missing evaluation layouts for {sorted(missing)}")
+    if short := [task for task in TASKS if counts[task] < episode_count(task)]:
+        raise ValueError(f"Insufficient evaluation layouts for {sorted(short)}")
     entries = []
     for task, (limit, instruction) in sorted(TASKS.items()):
         slug = "robodojo-" + task.lower().replace("_", "-")
@@ -208,7 +212,7 @@ description = {json.dumps(instruction)}
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = {{ kind = "finite", count = {counts[task]} }}
+episode_space = {{ kind = "finite", count = {episode_count(task)} }}
 resources = {{ gpus = 1, vram_gb = 12.0 }}
 
 [metadata.chamber.world]

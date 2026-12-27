@@ -7,7 +7,7 @@ description = "Wait for the opponent to discard a tile, then declare a kong with
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 65 }
+episode_space = { kind = "finite", count = 50 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

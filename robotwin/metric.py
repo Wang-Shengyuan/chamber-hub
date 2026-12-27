@@ -20,6 +20,7 @@ def _config_names(record):
 def score(rows):
     groups = {"demo_clean": defaultdict(list), "demo_randomized": defaultdict(list)}
     seen, warnings = set(), []
+    assignments = {}
     for row in rows:
         task = row["task_id"]
         # A failed or missing reset has no runtime config. Its planned difficulty
@@ -36,9 +37,23 @@ def score(rows):
         groups[config][task].append(
             row.get("status", "ok") == "ok" and bool(row.get("success"))
         )
-        scene = row.get("scene_seed", (row.get("reset_info") or {}).get("scene_seed"))
-        key = (task, config, scene)
+        info = row.get("reset_info") or {}
+        scene = row.get("scene_seed")
+        if scene is None:
+            scene = info.get("scene_seed")
         if scene is not None:
+            key = (task, config, int(scene))
+            requested = row.get("requested_seed")
+            if requested is None:
+                requested = info.get("requested_seed", row.get("seed"))
+            # A retry of the same episode is distinct from two planned episodes
+            # silently using one scene. Failed trials still count as zero.
+            if row.get("status", "ok") == "ok" and requested is not None:
+                requested = int(requested)
+                if assignments.setdefault(key, requested) != requested:
+                    raise ValueError(
+                        f"{task} ({config}): scene_seed {scene} reused across episodes"
+                    )
             if key in seen:
                 warnings.append(f"Duplicate scene_seed {scene} in {task} ({config})")
             seen.add(key)
@@ -51,7 +66,7 @@ def score(rows):
             "tasks": len(tasks),
             "success_rate": fmean(fmean(v) for v in tasks.values()) if tasks else None,
         }
-    return {"by_config": result, "warnings": warnings}
+    return {"by_config": result, "warnings": sorted(warnings)}
 
 
 if __name__ == "__main__":

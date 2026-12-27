@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import random
 import runpy
 import sys
 from pathlib import Path
@@ -93,7 +94,9 @@ def test_cache_removed_before_immediate_exit(runtime, monkeypatch):
         assert os.environ["CUDA_CACHE_PATH"] == "previous"
         raise SystemExit
 
-    monkeypatch.setattr(sys.modules["isaaclab.app"].AppLauncher, "close", immediate_exit)
+    monkeypatch.setattr(
+        sys.modules["isaaclab.app"].AppLauncher, "close", immediate_exit
+    )
     world_type = runtime.factory.__globals__["RoboDojoWorld"]
     world = world_type("demo", isolate_shader_cache=True)
     assert runtime.root.is_dir()
@@ -111,6 +114,95 @@ def test_missing_layouts_identifies_task_and_bank(runtime):
         assert str(bank) in str(exc.value)
     finally:
         world.close()
+
+
+@pytest.fixture
+def layout_world(runtime, monkeypatch):
+    class UnStableError(Exception):
+        pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "utils.cluttered_generator",
+        SimpleNamespace(UnStableError=UnStableError),
+    )
+    world = runtime.factory("make_toast")
+    env = world.env
+    env.seed_manager = SimpleNamespace(seed_list=list(range(30)))
+    env.rejected = {0, 2}
+    env.calls = []
+
+    def reset(seed, options):
+        random.seed(seed[0])
+        env.calls.append(seed)
+        env.unstable_envs = set()
+        env.success = [s not in env.rejected for s in seed]
+        env.end_flag = [not ok for ok in env.success]
+        env.support_checked = [False] * len(seed)
+        if not any(env.success):
+            raise UnStableError
+
+    env.reset = reset
+    env.run_reward = lambda: None
+    world._observe = lambda render=True: [
+        {"proprio": [0] * 14} for _ in range(world.num_envs)
+    ]
+    try:
+        yield world
+    finally:
+        world.close()
+
+
+def test_first_valid_layouts_are_stable_across_order_and_wrap(layout_world):
+    world = layout_world
+    before = random.getstate()
+    assert world.reset(1)["info"] == {"seed": 1, "layout_index": 1, "layout": 3}
+    assert random.getstate() == before
+    assert world.env.calls == [[0], [1], [2], [3]]
+    assert world.reset(25)["info"]["layout"] == 1
+    assert world.reset(24)["info"]["layout"] == 26
+    assert world.reset(1)["info"]["layout"] == 3
+
+
+def test_mixed_batch_skips_rejected_lanes_and_respects_filtered_bank(layout_world):
+    world = layout_world
+    world.num_envs = 2
+    world.env.seed_manager.seed_list = [0, 1, 2, 8, 9]
+    obs = world.reset_batch([1, 0])
+    assert [o["info"]["layout"] for o in obs] == [8, 1]
+    with pytest.raises(RuntimeError, match="exhausted"):
+        world.reset_batch([2, 3])
+
+
+def test_rejected_support_discard_is_replaced_before_policy_reset(layout_world):
+    world = layout_world
+    world.task_name = "make_kong"
+    env = world.env
+    env.check_support_arm_stable = lambda: None
+    env.step_lim = 3
+
+    def discard(holds, env_idx_list):
+        assert len(holds) == 1 and env_idx_list == [0]
+        env.support_checked[0] = True
+        if env.calls[-1] == [1]:
+            env.unstable_envs.add(0)
+
+    env.take_action_batch = discard
+    assert world.reset(0)["info"]["layout"] == 3
+    assert env.calls == [[0], [1], [2], [3], [3]]
+    assert env.support_checked == [False]
+
+
+def test_public_detail_keeps_scene_goal_and_excludes_private_info(runtime):
+    instruction = runtime.factory.__globals__["_instruction"]
+    goal = "Pick up two slices of bread."
+    detail = "Fully open both grippers and return both arms to their initial poses."
+    raw = {
+        "instruction": goal,
+        "extra_info": {"detailed_instruction": detail, "hidden": 42},
+    }
+    assert instruction(raw) == f"{goal}\n\n{detail}"
+    assert instruction({"instruction": goal}) == goal
 
 
 def test_failed_start_cleanup_and_original_defaults(runtime):

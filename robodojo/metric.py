@@ -73,9 +73,15 @@ def _trial(row, layout_count):
     seed = row.get("requested_seed")
     if seed is None:
         seed = row.get("seed")
-    layout = row.get("layout")
+    # layout is the original bank ID. layout_index counts only valid layouts.
+    physical = row.get("layout")
+    if physical is None:
+        physical = info.get("layout")
+    layout = row.get("layout_index")
     if layout is None:
-        layout = info.get("layout")
+        layout = info.get("layout_index")
+    if layout is None:
+        layout = physical
     if layout is None:
         if seed is None:
             raise ValueError(f"{row['task_id']}: missing layout and requested seed")
@@ -87,6 +93,8 @@ def _trial(row, layout_count):
     status = row.get("status", "ok")
     missing = status == "missing" or row.get("error") == "missing episode"
     ok = status == "ok" and not missing
+    success = ok and bool(row.get("success"))
+    points = float(row.get("raw_score") or 0) if ok and not success else 0.0
     # Sort by the planned identity. For identical keys, keep the conservative
     # result so a conflicting duplicate cannot improve the score by arriving first.
     return (
@@ -94,8 +102,9 @@ def _trial(row, layout_count):
         int(seed) if seed is not None else layout,
         int(group) if group is not None else -1,
         not missing,
-        float(row.get("raw_score") or 0) if ok else 0.0,
-        100.0 * bool(ok and row.get("success")),
+        100.0 if success else points,
+        100.0 * success,
+        int(physical) if physical is not None else -1,
     )
 
 
@@ -104,11 +113,16 @@ def _variant(name, rows, limit):
     path = Path(__file__).parent / "tasks" / slug / "task.toml"
     meta = tomllib.loads(path.read_text())["metadata"]["chamber"]
     count = meta["episode_space"]["count"]
+    if count != limit:
+        raise ValueError(f"{name}: expected {limit} official layouts, got {count}")
+    bank_ids = {}
     slots, duplicates = {}, set()
     missing = set(range(limit))
-    for layout, _, _, recorded, points, success in sorted(
+    for layout, _, _, recorded, points, success, physical in sorted(
         _trial(r, count) for r in rows
     ):
+        if physical >= 0 and bank_ids.setdefault(physical, layout) != layout:
+            raise ValueError(f"{name}: layout {physical} assigned to multiple slots")
         if layout in slots:
             duplicates.add(layout)
             continue

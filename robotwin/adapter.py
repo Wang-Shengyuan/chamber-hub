@@ -161,6 +161,33 @@ def _selected_rig(rig, names):
 
 
 _SEED_RANGE = (0, 2**32 - 1)
+_TCP_OFFSET_M = 0.12
+
+
+@contextmanager
+def _scene_rng():
+    # setup_demo seeds NumPy and torch in addition to Python's random module.
+    python_state = random.getstate()
+    numpy_state = np.random.get_state()
+    torch = sys.modules.get("torch")
+    try:
+        with torch.random.fork_rng() if torch is not None else nullcontext():
+            yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+
+
+def _object_name(model):
+    prefix, _, name = model.partition("_")
+    if not prefix.isdecimal():
+        name = model
+    return {
+        "toycar": "toy car",
+        "rubikscube": "Rubik's cube",
+        "playingcards": "playing cards",
+        "woodenblock": "wooden block",
+    }.get(name, name.replace("_", " ").replace("-", " "))
 
 
 def _seed_range(bounds, parent=_SEED_RANGE):
@@ -187,12 +214,25 @@ class RoboTwinWorld:
         reuse_renderer=False,
         lazy_planner=False,
         allowed_seed_range: list[int] | tuple[int, int] | None = None,
+        scene_seeds: list[int] | tuple[int, ...] | None = None,
     ):
         self.allowed_seed_range = (
             _SEED_RANGE
             if allowed_seed_range is None
             else _seed_range(allowed_seed_range)
         )
+        self.scene_seeds = None
+        if scene_seeds is not None:
+            lo, hi = self.allowed_seed_range
+            if (
+                not isinstance(scene_seeds, (list, tuple))
+                or not scene_seeds
+                or any(type(s) is not int or not lo <= s <= hi for s in scene_seeds)
+            ):
+                raise ValueError(f"scene_seeds must contain integers in [{lo}, {hi}]")
+            if len(set(scene_seeds)) != len(scene_seeds):
+                raise ValueError("scene_seeds must be unique")
+            self.scene_seeds = tuple(scene_seeds)
         self.root = (
             Path(os.getenv("ROBOTWIN_ROOT", "/opt/RoboTwin")).expanduser().resolve()
         )
@@ -255,10 +295,6 @@ class RoboTwinWorld:
         )
         self.args = args
         self.env = None
-        self.agent_session = False
-
-    def set_agent_session(self, enabled):
-        self.agent_session = enabled
 
     def _setup(self, seed):
         random.seed(seed)
@@ -295,40 +331,70 @@ class RoboTwinWorld:
         if not self.include_depth and _accepts(self.env.get_obs, "include_depth"):
             self._obs_kwargs["include_depth"] = False
 
+    def plan_scene_seeds(self, start: int, count: int = 100) -> list[int]:
+        """Screen one increasing candidate stream per task and difficulty."""
+        from envs.utils.create_actor import UnStableError
+
+        lo, hi = self.allowed_seed_range
+        if type(start) is not int or not lo <= start <= hi:
+            raise ValueError(f"start must be an integer in [{lo}, {hi}]")
+        if type(count) is not int or count <= 0:
+            raise ValueError("count must be a positive integer")
+        self.close()
+        accepted = []
+        # Match eval_policy_xpolicylab's bound on expert attempts.
+        stop = min(hi + 1, start + max(count * 50, 20))
+        for candidate in range(start, stop):
+            with _scene_rng(), _assets(self.root):
+                try:
+                    self._setup(candidate)
+                    self.env.play_once()
+                    if self.env.plan_success and self.env.check_success():
+                        accepted.append(candidate)
+                except UnStableError:
+                    continue
+                finally:
+                    self.close()
+            if len(accepted) == count:
+                return accepted
+        raise RuntimeError(
+            f"Only {len(accepted)}/{count} valid scenes in [{start}, {stop - 1}]"
+        )
+
     def reset(self, seed=0, options=None):
         from envs.utils.create_actor import UnStableError
 
         options = options or {}
-        scene_seed = options.get("scene_seed", seed)
+        if self.scene_seeds is None:
+            scene_seed = options.get("scene_seed", seed)
+        else:
+            if "scene_seed" in options:
+                raise ValueError("scene_seed cannot override a fixed scene_seeds plan")
+            if type(seed) is not int or not 0 <= seed < len(self.scene_seeds):
+                raise ValueError("seed must index the scene_seeds plan")
+            scene_seed = self.scene_seeds[seed]
         lo, hi = _seed_range(
             options.get("allowed_seed_range", self.allowed_seed_range),
             self.allowed_seed_range,
         )
         if type(scene_seed) is not int or not lo <= scene_seed <= hi:
             raise ValueError(f"scene_seed must be an integer in [{lo}, {hi}]")
-        # As in eval_policy.py, skip only scenes rejected by the stability test.
+        # Never borrow a neighbour's scene, including on independent workers.
         self._release_scene(keep_renderer=self.reuse_renderer)
-        for offset in range(10):
-            actual = scene_seed + offset
-            if actual > hi:
-                raise ValueError(
-                    f"scene_seed {actual} exceeds allowed_seed_range [{lo}, {hi}]"
-                )
-            while True:
-                try:
-                    self._setup(actual)
-                    return self._first_observation(seed, actual)
-                except UnStableError:
-                    self.close()
-                    if offset == 9:
-                        raise
-                    break
-                except Exception:
-                    self.close()
-                    if not (self.reuse_renderer or self.lazy_planner):
-                        raise
-                    # Retry this seed once, including first-frame failures.
-                    self.reuse_renderer = self.lazy_planner = False
+        while True:
+            try:
+                with _scene_rng():
+                    self._setup(scene_seed)
+                    return self._first_observation(seed, scene_seed)
+            except UnStableError:
+                self.close()
+                raise
+            except Exception:
+                self.close()
+                if not (self.reuse_renderer or self.lazy_planner):
+                    raise
+                # Retry this seed once, including first-frame failures.
+                self.reuse_renderer = self.lazy_planner = False
 
     def _first_observation(self, seed, actual):
         # Three graders read scene metadata normally set by the expert's play_once.
@@ -352,10 +418,14 @@ class RoboTwinWorld:
             "scene_seed": actual,
             "config_name": self.args["task_config"],
         }
-        for key in ("A", "B"):
-            model = getattr(self.env, f"selected_modelname_{key}", None)
-            if model:
-                info[key] = str(model)
+        if env.task_name in ("place_a2b_left", "place_a2b_right"):
+            info["A"] = str(env.selected_modelname_A)
+            info["B"] = str(env.selected_modelname_B)
+            side = env.task_name.rsplit("_", 1)[1]
+            obs["instruction"] = (
+                f"Place the {_object_name(info['A'])} to the {side} "
+                f"of the {_object_name(info['B'])}."
+            )
         obs["info"] = info
         return obs
 
@@ -458,17 +528,9 @@ class RoboTwinWorld:
 
     def _take(self, qpos, action_type, render):
         with _assets(self.root):
-            # take_action otherwise short-circuits the interpolation and latches
-            # eval_success. Keep the real predicate for the trusted grader.
-            if self.agent_session:
-                predicate = self.env.check_success
-                self.env.check_success = lambda: False
-                try:
-                    self.env.take_action(qpos, action_type=action_type)
-                finally:
-                    self.env.check_success = predicate
-            else:
-                self.env.take_action(qpos, action_type=action_type)
+            # Native interpolation latches eval_success. The harness controls
+            # which parts of the transition are visible to a blind policy.
+            self.env.take_action(qpos, action_type=action_type)
             self.images = None
             obs = self._observe() if render else self._state()
             result = self.grade()
@@ -477,7 +539,9 @@ class RoboTwinWorld:
         return obs, result["reward"], success, timeout, {"success": success}
 
     def grade(self):
-        success = bool(self.env.check_success())
+        success = bool(
+            getattr(self.env, "eval_success", False) or self.env.check_success()
+        )
         return {
             "success": success,
             "reward": float(success),
@@ -524,7 +588,11 @@ class RoboTwinWorld:
                         "dof": 6,
                         "gripper": {"open": 1, "close": 0},
                         "tcp_frame": "ee",
-                        "tcp_offset": [0.12, 0, 0],
+                        "tcp_offset": [_TCP_OFFSET_M, 0, 0],
+                        "tcp_description": (
+                            f"The grasp center is {_TCP_OFFSET_M} m along the EE's "
+                            "local +X axis from the reported and commanded EE pose."
+                        ),
                     }
                     for side in ("left", "right")
                 }
@@ -572,6 +640,7 @@ def make_world(
     reuse_renderer=False,
     lazy_planner=False,
     allowed_seed_range: list[int] | tuple[int, int] | None = None,
+    scene_seeds: list[int] | tuple[int, ...] | None = None,
 ):
     return RoboTwinWorld(
         task_name,
@@ -581,4 +650,5 @@ def make_world(
         reuse_renderer=reuse_renderer,
         lazy_planner=lazy_planner,
         allowed_seed_range=allowed_seed_range,
+        scene_seeds=scene_seeds,
     )

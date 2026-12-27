@@ -7,7 +7,7 @@ description = "Place all the objects into the box with their front sides facing 
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 30 }
+episode_space = { kind = "finite", count = 25 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

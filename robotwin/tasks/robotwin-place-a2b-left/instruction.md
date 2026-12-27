@@ -1,1 +1,1 @@
-Place object A to the left of object B.
+Place the first object named at reset to the left of the second object.

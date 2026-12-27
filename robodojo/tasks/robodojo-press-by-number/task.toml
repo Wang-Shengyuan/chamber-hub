@@ -7,7 +7,7 @@ description = "Press the two red buttons the required number of times according 
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 65 }
+episode_space = { kind = "finite", count = 50 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

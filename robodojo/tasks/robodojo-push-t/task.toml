@@ -7,7 +7,7 @@ description = "Push the T-shaped block to align it precisely with the gray T-sha
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 55 }
+episode_space = { kind = "finite", count = 25 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

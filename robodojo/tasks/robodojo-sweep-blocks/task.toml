@@ -7,7 +7,7 @@ description = "Pick up the broom, hand it over to the right hand, then use the d
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 55 }
+episode_space = { kind = "finite", count = 25 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

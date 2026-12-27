@@ -7,7 +7,7 @@ description = "Play tic-tac-toe as the first player and fill the board with the 
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-episode_space = { kind = "finite", count = 75 }
+episode_space = { kind = "finite", count = 50 }
 resources = { gpus = 1, vram_gb = 12.0 }
 
 [metadata.chamber.world]

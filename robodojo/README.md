@@ -67,10 +67,19 @@ It is not a measured upper bound across all layouts.
 
 ## Interface and scoring
 
-* Reset chooses layout `seed % layout_count` in the `arx_x5/0` evaluation bank.
-  The task count comes from the matching `<task>_<number>.json` files, excluding
-  metadata sidecars. `eval_nums` limits official trials, not the available layouts.
-  Use the returned instruction for layout-specific colors, objects and order.
+* The `arx_x5/0` evaluation bank supplies 2,100 official episodes. Each of the
+  12 Generalization pairs uses the first 25 valid standard and 25 valid random
+  layouts. Each of the other 30 tasks uses the first 50 valid layouts.
+  Reset maps the seed modulo this per-config count to `info.layout_index`.
+  `info.layout` records the original bank ID, which can be larger after skips.
+  Each worker checks the bank in order and caches its valid prefix. A cold
+  reset at a high index can therefore require several simulator resets.
+  For `make_kong`, the worker also checks the support arm's discard with the
+  policy arms idle, then resets before presenting the scene. A later change
+  in stability raises an error so the run can be investigated.
+* The observation instruction combines the scene-specific goal with RoboDojo's
+  public detailed description and scoring rubric, including arm return
+  requirements where applicable.
 * Actions and proprioception have 14 values, left arm first, then right.
   Each group contains six absolute joint angles in radians and one normalized
   gripper position (0 closed, 1 open). Chamber exposes scalar bounds of ±π
@@ -82,10 +91,10 @@ It is not a measured upper bound across all layouts.
   `has_depth=false`. Camera transforms and arm poses use the same world
   coordinates relative to each environment's origin.
 * Each step uses `EvalEnv.take_action` and its official end check. Step reward
-  is binary. The final grade runs the task's reward checks and returns 1 for
-  success, otherwise the official process score divided by 100 when available,
-  or 0. The worker substitutes local actions for the WebSocket policy client
-  and skips MP4 recording.
+  is binary. Success always earns 100 raw points and reward 1. An unsuccessful
+  episode retains its process points (zero if unavailable) and receives those
+  points divided by 100 as reward. The worker substitutes local actions for
+  the WebSocket policy client and skips MP4 recording.
 
 ## Reference image
 
