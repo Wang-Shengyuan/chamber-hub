@@ -1,4 +1,5 @@
 [dataset]
+metric_script = "metric.py"
 name = "robotwin"
 version = "2.0"
 description = "RoboTwin 2.0 interactive bimanual manipulation (50 tasks)"

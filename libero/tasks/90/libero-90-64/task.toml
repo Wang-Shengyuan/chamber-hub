@@ -7,6 +7,7 @@ description = "stack the right bowl on the left bowl and place them in the tray"
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_90"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]

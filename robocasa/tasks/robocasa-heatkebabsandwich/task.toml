@@ -7,7 +7,7 @@ description = "Complete HeatKebabSandwich in the kitchen. Follow the episode ins
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-tags = ["composite"]
+tags = ["composite", "leaderboard_50", "composite_unseen"]
 resources = { gpus = 1, vram_gb = 4.0 }
 
 [metadata.chamber.world]
@@ -15,4 +15,4 @@ deps = { docker_image = "chamber-robocasa:1.0" }
 adapter = "../../adapter.py:make_world"
 adapter_kwargs = { env_name = "HeatKebabSandwich" }
 observe = { cameras = ["left", "right", "wrist"] }
-max_steps = 1800
+max_steps = 2700

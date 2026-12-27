@@ -299,7 +299,13 @@ def test_unstable_keeps_original_seed_sequence(runtime):
     runtime.task.unstable = 4
     world = runtime.world(reuse_renderer=True, lazy_planner=True)
     result = world.reset(4)
-    assert result["info"] == {"task_name": "demo", "seed": 4, "scene_seed": 5}
+    assert result["info"] == {
+        "task_name": "demo",
+        "seed": 4,
+        "requested_seed": 4,
+        "scene_seed": 5,
+        "config_name": "demo_clean",
+    }
     assert [s for op, s in runtime.calls if op == "setup"] == [4, 5]
     world.close()
 

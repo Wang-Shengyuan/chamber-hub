@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
+from adapter import native_scores
 from wuji_physics import Cloth, Cube, Wok, verdict
 from wuji_render import Renderer, start_kit
 
@@ -176,7 +177,12 @@ class WujiWorld:
         report = self.sim.evaluate(self.dispatches, time.monotonic() - self.started)
         scores = report["result"]["scores"]
         progress = float(np.mean([item["score"] for item in scores["STEPS"]]))
-        return verdict(scores["E2E"], progress)
+        return {
+            **verdict(scores["E2E"], progress),
+            "native_scores": native_scores(
+                report["result"], report.get("policy_dispatch_count", self.dispatches)
+            ),
+        }
 
     def close(self):
         try:

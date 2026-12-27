@@ -311,7 +311,13 @@ class RoboTwinWorld:
             if env.task_name == "put_object_cabinet":
                 env.origin_z = position[2]
         obs = self._observe()
-        info = {"task_name": self.args["task_name"], "seed": seed, "scene_seed": actual}
+        info = {
+            "task_name": self.args["task_name"],
+            "seed": seed,
+            "requested_seed": seed,
+            "scene_seed": actual,
+            "config_name": self.args["task_config"],
+        }
         for key in ("A", "B"):
             model = getattr(self.env, f"selected_modelname_{key}", None)
             if model:

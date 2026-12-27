@@ -92,6 +92,15 @@ chamber verify-warm-reset libero/tasks/spatial/libero-spatial-0 \
   --reset-options '{"init_state_idx":7}' --other-init-state-idx 9
 ```
 
+## Evaluation
+
+Use `--tag leaderboard_40 --all-episodes` with the full dataset. The
+[OpenVLA evaluation loop](https://github.com/openvla/openvla/blob/main/experiments/robot/libero/run_libero_eval.py)
+allows 220 policy steps for Spatial, 280 for Object, 300 for Goal, 520 for
+LIBERO-10 and 400 for LIBERO-90. Reset performs ten settling steps before
+the action budget starts. The main score weights the first four suite
+success rates equally. LIBERO-90 is reported separately.
+
 ## Regenerating tasks
 
 To regenerate tasks in a Hub clone, run `"$WORLD_PYTHON" libero/generate_tasks.py`

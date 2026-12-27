@@ -13,6 +13,21 @@ import numpy as np
 SIDES = ("left", "right")
 
 
+def native_scores(result, dispatch_count):
+    """Keep upstream per-stage evidence and episode-level budget metadata intact."""
+    scores = dict(result["scores"])
+    scores.setdefault(
+        "dispatch_count",
+        result.get(
+            "dispatch_count", result.get("policy_dispatch_count", dispatch_count)
+        ),
+    )
+    for key, value in result.items():
+        if "budget" in key.lower() or key.startswith("weighted_scoring"):
+            scores.setdefault(key, value)
+    return scores
+
+
 def _environment():
     root = Path(os.environ["CHAMBER_ASSET_GENIESIM_SOURCE"])
     assets = Path(os.environ["CHAMBER_ASSET_GENIESIM_ASSETS"])
@@ -384,6 +399,10 @@ class World:
             "success": success,
             "raw_score": progress,
             "reward": 1.0 if success else progress,
+            "native_scores": native_scores(
+                self.evaluation.result,
+                getattr(self.evaluation, "policy_dispatch_count", None),
+            ),
         }
 
     def step(self, action, render=True):

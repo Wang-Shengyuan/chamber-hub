@@ -7,6 +7,7 @@ description = "pick up the book and place it in the left compartment of the cadd
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_90"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]

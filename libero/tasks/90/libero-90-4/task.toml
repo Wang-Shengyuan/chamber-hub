@@ -7,6 +7,7 @@ description = "put the butter at the front in the top drawer of the cabinet and 
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_90"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]

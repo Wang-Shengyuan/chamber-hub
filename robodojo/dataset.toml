@@ -1,4 +1,5 @@
 [dataset]
+metric_script = "metric.py"
 name = "robodojo"
 version = "1.0"
 description = "Official RoboDojo Isaac Sim manipulation tasks (54)"

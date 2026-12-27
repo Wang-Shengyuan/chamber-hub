@@ -7,6 +7,7 @@ description = "pick up the black bowl next to the ramekin and place it on the pl
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_spatial", "leaderboard_40"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]

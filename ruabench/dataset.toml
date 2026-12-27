@@ -1,4 +1,5 @@
 [dataset]
+metric_script = "metric.py"
 name = "ruabench"
 version = "0.2.0"
 description = "Official RUABench dynamic manipulation tasks (65 tasks, 73 configurations)"

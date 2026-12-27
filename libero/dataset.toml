@@ -1,4 +1,5 @@
 [dataset]
+metric_script = "metric.py"
 name = "libero"
 version = "1.0"
 description = "Official LIBERO interactive tasks (130)"

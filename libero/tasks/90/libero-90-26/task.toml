@@ -7,6 +7,7 @@ description = "put the wine bottle in the bottom drawer of the cabinet"
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_90"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]

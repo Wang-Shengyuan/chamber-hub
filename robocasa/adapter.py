@@ -31,7 +31,7 @@ def _skip_cameras(env):
 
 
 class KitchenWorld:
-    def __init__(self, env_name, robots, height, width):
+    def __init__(self, env_name, robots, height, width, split="pretrain"):
         os.environ.setdefault("MUJOCO_GL", "egl")
         import robocasa.models
         from robosuite import macros
@@ -47,6 +47,7 @@ class KitchenWorld:
         self.resolution = [width, height]
         self.config = {
             "env_name": env_name,
+            "split": split,
             "robots": robots,
             "camera_names": list(CAMERAS.values()),
             "camera_heights": height,
@@ -70,6 +71,7 @@ class KitchenWorld:
         lang = self.env.get_ep_meta()["lang"]
         info = {
             "seed": int(seed),
+            "split": self.config["split"],
             "lang": lang,
             "layout_id": int(self.env.layout_id),
             "style_id": int(self.env.style_id),
@@ -273,5 +275,6 @@ def make_world(
     robots: str = "PandaOmron",
     camera_height: int = 256,
     camera_width: int = 256,
+    split: str | None = "pretrain",
 ):
-    return KitchenWorld(env_name, robots, camera_height, camera_width)
+    return KitchenWorld(env_name, robots, camera_height, camera_width, split)

@@ -13,19 +13,20 @@ LIMITS = {"spatial": 220, "object": 280, "goal": 300, "10": 520, "90": 400}
 
 def write_suite(folder, suffix, count):
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "dataset.toml").write_text(f'''[dataset]
+    (folder / "dataset.toml").write_text(f"""[dataset]
 name = "libero-{suffix}"
 version = "1.0"
 description = "Official LIBERO interactive tasks ({count})"
 kind = "world"
 tasks = ["tasks/*"]
-''')
+""")
 
 
 def main():
     available = benchmarks()
     for suffix, count in SUITES.items():
         suite = f"libero_{suffix}"
+        tags = [suite] if suffix == "90" else [suite, "leaderboard_40"]
         bench = available[suite]()
         assert bench.n_tasks == count
         for i in range(count):
@@ -45,6 +46,7 @@ description = {json.dumps(task.language)}
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = {json.dumps(tags)}
 resources = {{ gpus = 1, vram_gb = 2.0 }}
 
 [metadata.chamber.world]

@@ -1,4 +1,5 @@
 [dataset]
+metric_script = "metric.py"
 name = "geniesim"
 version = "4.0"
 description = "Genie Sim / RoboColiseum with native Isaac, libuipc, Newton and MuJoCo evaluation"

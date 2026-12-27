@@ -7,7 +7,7 @@ description = "Complete SetUpCuttingStation in the kitchen. Follow the episode i
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
-tags = ["composite"]
+tags = ["composite", "leaderboard_50", "composite_seen"]
 resources = { gpus = 1, vram_gb = 4.0 }
 
 [metadata.chamber.world]
@@ -15,4 +15,4 @@ deps = { docker_image = "chamber-robocasa:1.0" }
 adapter = "../../adapter.py:make_world"
 adapter_kwargs = { env_name = "SetUpCuttingStation" }
 observe = { cameras = ["left", "right", "wrist"] }
-max_steps = 1600
+max_steps = 2400

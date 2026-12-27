@@ -7,6 +7,7 @@ description = "pick up the red mug and place it to the right of the caddy"
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_90"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]

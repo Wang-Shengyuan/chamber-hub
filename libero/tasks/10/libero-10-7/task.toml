@@ -7,6 +7,7 @@ description = "put both the alphabet soup and the cream cheese box in the basket
 [metadata.chamber]
 format = "chamber/0.4"
 kind = "world"
+tags = ["libero_10", "leaderboard_40"]
 resources = { gpus = 1, vram_gb = 2.0 }
 
 [metadata.chamber.world]
