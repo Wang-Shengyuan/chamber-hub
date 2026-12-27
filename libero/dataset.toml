@@ -13,3 +13,4 @@ graphics = "egl"
 [defaults.chamber.episode_space]
 kind = "finite"
 count = 50
+wrap_seed = true

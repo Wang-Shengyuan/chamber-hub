@@ -5,7 +5,7 @@ name = "geniesim/g2op_spatial_place_object_relative_position"
 description = "place object relative position"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 30 }
+episode_space = { kind = "finite", count = 30, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 900

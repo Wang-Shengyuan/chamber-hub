@@ -63,7 +63,7 @@ name = "geniesim/{name}"
 description = "{name.split("_", 2)[2].replace("_", " ")}"
 
 [metadata.chamber]
-episode_space = {{ kind = "finite", count = {count} }}
+episode_space = {{ kind = "finite", count = {count}, wrap_seed = true }}
 
 [metadata.chamber.world]
 max_steps = {steps}

@@ -5,7 +5,7 @@ name = "geniesim/g2crsb90d_finemanip_install_bearing_shaft_seat5mm"
 description = "install bearing shaft seat5mm"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 10 }
+episode_space = { kind = "finite", count = 10, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 1650

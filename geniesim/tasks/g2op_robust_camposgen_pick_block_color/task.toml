@@ -5,7 +5,7 @@ name = "geniesim/g2op_robust_camposgen_pick_block_color"
 description = "camposgen pick block color"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 100 }
+episode_space = { kind = "finite", count = 100, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 400

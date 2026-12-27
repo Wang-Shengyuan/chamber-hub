@@ -5,7 +5,7 @@ name = "geniesim/g1op_s2r_sort_fruit"
 description = "sort fruit"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 10 }
+episode_space = { kind = "finite", count = 10, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 600

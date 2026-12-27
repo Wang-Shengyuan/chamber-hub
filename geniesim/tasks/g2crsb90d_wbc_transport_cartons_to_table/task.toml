@@ -5,7 +5,7 @@ name = "geniesim/g2crsb90d_wbc_transport_cartons_to_table"
 description = "transport cartons to table"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 10 }
+episode_space = { kind = "finite", count = 10, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 15600

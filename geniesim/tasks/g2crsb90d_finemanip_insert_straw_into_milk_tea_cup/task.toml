@@ -5,7 +5,7 @@ name = "geniesim/g2crsb90d_finemanip_insert_straw_into_milk_tea_cup"
 description = "insert straw into milk tea cup"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 10 }
+episode_space = { kind = "finite", count = 10, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 900

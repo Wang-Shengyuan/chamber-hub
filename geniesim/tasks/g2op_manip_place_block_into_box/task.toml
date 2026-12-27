@@ -5,7 +5,7 @@ name = "geniesim/g2op_manip_place_block_into_box"
 description = "place block into box"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 20 }
+episode_space = { kind = "finite", count = 20, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 800

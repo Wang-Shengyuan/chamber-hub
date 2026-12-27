@@ -5,7 +5,7 @@ name = "geniesim/g2op_spatial_place_beverage_to_anothers_position"
 description = "place beverage to anothers position"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 30 }
+episode_space = { kind = "finite", count = 30, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 900

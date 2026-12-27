@@ -5,7 +5,7 @@ name = "geniesim/g2crsb90d_wbc_match_and_pick_from_conveyor"
 description = "match and pick from conveyor"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 10 }
+episode_space = { kind = "finite", count = 10, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 3000

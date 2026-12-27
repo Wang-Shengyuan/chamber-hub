@@ -5,7 +5,7 @@ name = "geniesim/agilex_crsemb_open_short_trash_can_and_throw_garbage"
 description = "open short trash can and throw garbage"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 10 }
+episode_space = { kind = "finite", count = 10, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 1200

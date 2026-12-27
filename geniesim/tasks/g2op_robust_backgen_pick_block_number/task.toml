@@ -5,7 +5,7 @@ name = "geniesim/g2op_robust_backgen_pick_block_number"
 description = "backgen pick block number"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 107 }
+episode_space = { kind = "finite", count = 107, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 400

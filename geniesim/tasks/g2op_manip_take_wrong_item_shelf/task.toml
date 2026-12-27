@@ -5,7 +5,7 @@ name = "geniesim/g2op_manip_take_wrong_item_shelf"
 description = "take wrong item shelf"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 20 }
+episode_space = { kind = "finite", count = 20, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 700

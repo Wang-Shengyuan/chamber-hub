@@ -5,7 +5,7 @@ name = "geniesim/g1op_s2r_size_recognize"
 description = "size recognize"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 50 }
+episode_space = { kind = "finite", count = 50, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 400

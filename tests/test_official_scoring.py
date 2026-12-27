@@ -58,6 +58,13 @@ def episode(task, success=True, **values):
     )
 
 
+def score_journal(tmp_path, dataset, rows):
+    (tmp_path / "episodes.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows)
+    )
+    return score_runs([tmp_path], dataset=dataset)
+
+
 @pytest.mark.parametrize(
     "name,main,catalog", [("libero", 40, 130), ("robocasa", 50, 370)]
 )
@@ -77,10 +84,7 @@ def test_official_episode_scope(tmp_path, name, main, catalog):
             for i in range(count)
             for task in ids
         ]
-        (tmp_path / "episodes.jsonl").write_text(
-            "".join(json.dumps(row) + "\n" for row in rows)
-        )
-        report = score_runs([tmp_path], dataset=dataset)
+        report = score_journal(tmp_path, dataset, rows)
         assert report["official_score"]["score"] == 1
         assert report["official_score"]["official_score_available"] is (count == 50)
         return report["coverage"]["episode_space"]
@@ -91,6 +95,42 @@ def test_official_episode_scope(tmp_path, name, main, catalog):
     assert full["planned"] == full["declared"] == main * 50
     assert full["status"] == "full" and not full["incomplete_tasks"]
     assert full["full_catalog"]["declared"] == catalog * 50
+
+
+@pytest.mark.parametrize("failure", ["missing", "error"])
+@pytest.mark.parametrize(
+    "task,count,evidence",
+    [
+        ("libero/libero-goal-0", 50, {"init_state_idx": 49}),
+        (
+            "geniesim/g2crsbwuji_dexmanip_fold_cloth",
+            10,
+            {"native_scores": {"POLICY_BUDGET_WEIGHTED": 1}},
+        ),
+    ],
+)
+def test_seed_wrap_before_reset(tmp_path, task, count, evidence, failure):
+    plan = [{"task_id": task, "seed": seed} for seed in (count - 1, count)]
+    (tmp_path / "manifest.json").write_text(json.dumps({"episodes": plan}))
+    rows = [episode(task, seed=count - 1, **evidence)]
+    if failure == "error":
+        rows.append(
+            episode(task, False, seed=count, status="error", error_type="reset")
+        )
+
+    report = score_journal(tmp_path, ROOT / task.split("/")[0], rows)
+    assert report["completed"] == 1 and report["total_episodes"] == 2
+    assert report["success_rate"] == 0.5
+    assert report["coverage"]["episode_space"]["incomplete_tasks"][task] == {
+        "planned": 2,
+        "declared": count,
+    }
+
+
+def test_libero_never_wraps_actual_initial_state(tmp_path):
+    row = episode("libero/libero-goal-0", seed=50, reset_info={"init_state_idx": 50})
+    with pytest.raises(ValueError, match="out-of-range init_state_idx=50"):
+        score_journal(tmp_path, ROOT / "libero", [row])
 
 
 def test_libero_requires_actual_distinct_initial_states(monkeypatch):
@@ -176,6 +216,29 @@ def test_robocasa_membership_and_aliases(tmp_path):
     )
     assert report["score"] == pytest.approx(2 / 3)
     assert report["tasks"] == 3 and report["warnings"]
+
+
+@pytest.mark.parametrize("split,expected", [("pretrain", 50), (None, 0)])
+def test_robocasa_legacy_trials_ignore_repeated_kitchens(tmp_path, split, expected):
+    root = ROOT / "robocasa"
+    space = read(root / "dataset.toml")["defaults"]["chamber"]["episode_space"]
+    assert space["state_field"] == "trial_index"
+    task = "robocasa/robocasa-opendrawer"
+    # v0.1.3 journals recorded the kitchen layout but no trial_index.
+    rows = [episode(task, seed=i, layout=i % 5, split=split) for i in range(50)]
+    metric = run(tmp_path, "robocasa", rows)
+    assert metric["leaderboard_episodes"] == expected
+    report = score_journal(tmp_path, root, rows)
+    coverage = report["coverage"]["episode_space"]
+    assert coverage["planned"] == expected
+    if expected:
+        assert task not in coverage["incomplete_tasks"]
+        assert report["official_score"]["leaderboard_episodes"] == 50
+        assert report["official_score"]["score"] == metric["score"] == 1
+    else:
+        assert coverage["diagnostic_episodes"] == 50
+        assert report["official_score"]["status"] == "diagnostic_only"
+        assert metric["score"] is None
 
 
 def test_robocasa_only_scores_pretrain_trials(tmp_path):

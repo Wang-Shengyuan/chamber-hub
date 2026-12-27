@@ -5,7 +5,7 @@ name = "geniesim/g2op_manip_scoop_popcorn"
 description = "scoop popcorn"
 
 [metadata.chamber]
-episode_space = { kind = "finite", count = 20 }
+episode_space = { kind = "finite", count = 20, wrap_seed = true }
 
 [metadata.chamber.world]
 max_steps = 900
