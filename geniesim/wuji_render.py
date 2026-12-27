@@ -1,8 +1,9 @@
 """Render rectified RGB and axial depth from one frozen native state in Kit."""
 
+import asyncio
 import os
 import sys
-from multiprocessing.connection import Connection
+import time
 from pathlib import Path
 
 import numpy as np
@@ -179,23 +180,39 @@ def _camera(stage, name, c):
     }
 
 
-def serve(pipe, app):
-    import carb
-    import omni.replicator.core as rep
-    import omni.timeline
-    import omni.usd
+class Renderer:
+    """One stage per episode, sharing the worker's main-thread Kit instance."""
 
-    settings = carb.settings.get_settings()
-    settings.set("/rtx/dataWindow/fitOutputToDataWindow", True)
-    settings.set("/rtx/post/motionblur/enabled", False)
-    omni.timeline.get_timeline_interface().stop()
-    context = omni.usd.get_context()
-    products = {}
-    while True:
-        try:
-            frame = pipe.recv()
-        except EOFError:
-            return
+    def __init__(self, app):
+        import carb
+        import omni.timeline
+        import omni.usd
+
+        settings = carb.settings.get_settings()
+        settings.set("/rtx/dataWindow/fitOutputToDataWindow", True)
+        settings.set("/rtx/post/motionblur/enabled", False)
+        omni.timeline.get_timeline_interface().stop()
+        self.app = app
+        self.context = omni.usd.get_context()
+        self.products = {}
+        self.scene = None
+
+    def close(self):
+        for product, rgb, depth in self.products.values():
+            rgb.detach(product)
+            depth.detach(product)
+            product.destroy()
+        self.products.clear()
+        if hasattr(self.scene, "close"):
+            self.scene.close()
+        self.scene = None
+        self.context.close_stage()
+        self.app.update()
+
+    def render(self, frame):
+        import omni.replicator.core as rep
+
+        context, products = self.context, self.products
         first = not products
         if first:
             if frame["engine"] == "newton":
@@ -208,8 +225,9 @@ def serve(pipe, app):
                     raise RuntimeError("Failed to open Wuji render scene")
             stage = context.get_stage()
             stage.SetEditTarget(stage.GetSessionLayer())
-            scene = _open(stage, frame)
-        views, poses = _apply(stage, scene, frame)
+            self.scene = _open(stage, frame)
+        stage = context.get_stage()
+        views, poses = _apply(stage, self.scene, frame)
         metadata = {}
         for key, name in NAMES.items():
             path, meta = _camera(stage, name, views[key])
@@ -226,8 +244,7 @@ def serve(pipe, app):
                 depth.attach(product)
                 products[name] = product, rgb, depth
         if first:
-            for _ in range(20):
-                app.update()
+            self._warmup()
         rep.orchestrator.step(
             rt_subframes=2, pause_timeline=True, delta_time=0.0, wait_for_render=True
         )
@@ -243,14 +260,24 @@ def serve(pipe, app):
             images[name] = np.ascontiguousarray(color[:, :, :3])
             depths[name] = np.where(np.isfinite(z) & (z > 0), z, 0).astype(np.float32)
         robot = dict(zip(("base", "left", "right"), map(_pose, poses), strict=True))
-        pipe.send(
-            {
-                "images": images,
-                "depths": depths,
-                "cameras_meta": metadata,
-                "poses": robot,
-            }
-        )
+        return {
+            "images": images,
+            "depths": depths,
+            "cameras_meta": metadata,
+            "poses": robot,
+        }
+
+    def _warmup(self):
+        # Kit updates can complete before RTX has produced any frames,
+        # especially when a small scene loads while shaders are compiling.
+        ready = asyncio.ensure_future(self.context.next_frame_async(n_frames=2))
+        deadline = time.monotonic() + 300
+        while not ready.done():
+            if time.monotonic() >= deadline:
+                ready.cancel()
+                raise TimeoutError("RTX did not finish rendering the new stage")
+            self.app.update()
+        ready.result()
 
 
 def _kit_config():
@@ -276,15 +303,20 @@ def _kit_config():
     )
 
 
-if __name__ == "__main__":
-    from _isaac_render_common import preload_warp_before_kit
+def start_kit():
+    # With shared procfs only the worker itself can name CUDA threads.
+    # Start Kit before the solvers import USD, and reuse it across resets.
+    # Initialize pip Warp and its FEM extension before Kit adds its bundled copy.
+    # Walking every Warp module also imports tests that turn on debug kernels.
+    import warp as wp
+    import warp.fem
 
-    preload_warp_before_kit()
+    wp.init()
     from isaacsim import SimulationApp
 
-    with Connection(int(sys.argv.pop())) as pipe:
-        app = SimulationApp(_kit_config())
-        try:
-            serve(pipe, app)
-        finally:
-            app.close()
+    argv = sys.argv
+    try:
+        sys.argv = argv[:1]
+        return SimulationApp(_kit_config())
+    finally:
+        sys.argv = argv

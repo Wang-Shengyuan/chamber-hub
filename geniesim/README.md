@@ -3,8 +3,7 @@
 The [pinned upstream checkout](https://github.com/AgibotTech/genie_sim/tree/ae14ebbae2ddaef81ad304ae8ec702c56c105a95)
 contains 161 published task configurations. The catalog includes **136 tasks
 and 6,652 episodes**. It covers all 128 RoboColiseum tasks (Season I 78/78,
-Season II 50/50) and eight G1 simulation tasks. The five non-PhysX Wuji
-tasks are experimental pending end-to-end GPU verification.
+Season II 50/50) and eight G1 simulation tasks.
 
 The 131 Isaac tasks enumerate numeric layout directories in order, then
 the problems in each layout. The other five each select one of ten upstream
@@ -115,9 +114,10 @@ Mobile-base targets are deltas relative to the start of the chunk.
 ## Wuji physics backends
 
 The following tasks use the prefix `g2crsbwuji_dexmanip_`. The OCI image's
-Python 3.12 runs the native solver. A separate Isaac Sim process renders
-frozen snapshots. The Chamber worker accepts repeated resets and rebuilds
-the solver and renderer for each episode in private scratch.
+Python 3.12 runs the native solver. Isaac Sim renders frozen snapshots on the
+worker's main thread. Each reset reuses Kit and creates a fresh solver, USD
+stage and camera render products. The first Newton reset can take several
+minutes while Warp compiles the collision kernels.
 
 | Task suffix | Physics and action timing | Native grading |
 | --- | --- | --- |
@@ -156,6 +156,21 @@ PhysX contact memory warnings. Its contact fidelity remains unverified.
 
 For the five additional tasks, CPU-only OCI checks covered scene assembly,
 asset and robot bindings, and MuJoCo stepping and grading on all ten layouts.
-RTX output, CUDA solver steps and repeated end-to-end resets remain unverified.
+
+All five tasks and the Isaac `stack_bowls` regression passed an end-to-end
+OCI smoke test on a single RTX 5090. Each worker reset with seed 0, held the
+initial joint targets for two actions, returned a native grade, reset again
+with seed 1 and closed. The test checked joint and end-effector state, camera
+calibration, nonconstant RGB and finite depth with positive pixels in all
+three views. Both RGB and depth changed after the action chunk.
+
+All six two-action trials scored zero. The test covers the worker lifecycle and
+observation contract. Successful solves and long trajectories remain untested.
+The libuipc solver reached its iteration limit on two drawstring-bag frames
+and one fold-cloth frame, so contact accuracy on those frames is uncertain.
+With shared procfs, the upstream URDF conversion subprocess can report CUDA
+error 304 and still finish the CPU conversion. The RTX renderer and CUDA
+solvers run in the worker itself.
+
 From a full Hub checkout, run `python tests/geniesim_oci.py 0` with an idle
-GPU index to check the five tasks and the original Isaac stack-bowls task.
+GPU index to repeat the six checks.

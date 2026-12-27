@@ -99,8 +99,9 @@ chamber run -d robotwin@2.0 -t robotwin-lift-pot --mode rl --sandbox local \
 ```
 
 **Daemonless OCI.** Genie Sim lists all 128 RoboColiseum tasks (Season I
-78/78 and Season II 50/50) plus eight G1 simulation tasks. The five new
-Wuji configurations still need end-to-end RTX validation.
+78/78 and Season II 50/50) plus eight G1 simulation tasks. The five
+non-PhysX Wuji tasks and the Isaac stack-bowls task passed the
+[RTX 5090 smoke test](geniesim/README.md#observations-and-grading).
 On a Linux NVIDIA host, locate the cached directory with
 `chamber datasets pull geniesim@4.0`. Follow the [Genie Sim setup](geniesim/README.md#setup)
 from that directory to prepare the source and assets. The [manifest](geniesim/dataset.toml)

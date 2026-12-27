@@ -99,3 +99,46 @@ def test_wuji_joint_order_and_camera_basis(monkeypatch):
     pose = _camera_pose({"eye": [1, 2, 3], "forward": [0, 0, 2], "up": [0, -1, 0.1]})
     np.testing.assert_allclose(pose[:3, :3], np.eye(3))
     np.testing.assert_allclose(pose[:3, 3], [1, 2, 3])
+
+
+def test_wuji_reuses_kit_but_releases_each_episode(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(SUITE))
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    import wuji
+
+    events = []
+
+    class Kit:
+        def __init__(self):
+            events.append("start")
+
+        def close(self):
+            events.append("stop")
+
+    class Solver:
+        def reset(self, config, index, directory, assets, ros):
+            self.directory = directory
+            events.append(index)
+
+        def close(self):
+            assert self.directory.is_dir()
+            events.append("solver")
+
+    class Renderer:
+        def __init__(self, app):
+            assert isinstance(app, Kit)
+
+        def close(self):
+            events.append("stage")
+
+    monkeypatch.setattr(wuji, "start_kit", Kit)
+    monkeypatch.setattr(wuji, "Renderer", Renderer)
+    monkeypatch.setitem(wuji.ENGINES, "libuipc", Solver)
+    world = wuji.WujiWorld("test", "libuipc", tmp_path, tmp_path)
+    monkeypatch.setattr(world, "_observe", lambda: world.sim.directory)
+    first = world.reset(0)
+    second = world.reset(1)
+    assert not first.exists() and second.exists()
+    world.close()
+    assert not second.exists()
+    assert events == ["start", 0, "stage", "solver", 1, "stage", "solver", "stop"]

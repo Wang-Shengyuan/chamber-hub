@@ -1,16 +1,15 @@
 """Synchronous G2 Wuji worlds. Physics owns the clock, Kit only renders snapshots."""
 
 import os
-import subprocess
 import sys
 import tempfile
 import time
 from contextlib import ExitStack
-from multiprocessing import Pipe
 from pathlib import Path
 
 import numpy as np
 from wuji_physics import Cloth, Cube, Wok, verdict
+from wuji_render import Renderer, start_kit
 
 ENGINES = {"libuipc": Cloth, "newton": Wok, "mujoco": Cube}
 CAMERAS = ("head", "left_hand", "right_hand")
@@ -88,40 +87,10 @@ def action_spec():
     }
 
 
-class Renderer:
-    """Keep Kit's USD libraries and process-wide shutdown out of the solver."""
-
-    def __init__(self, directory):
-        self.pipe, child = Pipe()
-        with child:
-            self.process = subprocess.Popen(
-                [
-                    sys.executable,
-                    str(Path(__file__).with_name("wuji_render.py")),
-                    str(child.fileno()),
-                ],
-                pass_fds=(child.fileno(),),
-                cwd=directory,
-                stdin=subprocess.DEVNULL,
-                stdout=sys.stderr,
-            )
-
-    def render(self, snapshot):
-        self.pipe.send(snapshot)
-        if not self.pipe.poll(600):
-            raise TimeoutError("Wuji RTX snapshot timed out")
-        return self.pipe.recv()
-
-    def close(self):
-        self.pipe.close()
-        try:
-            self.process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-
-
 class WujiWorld:
+    fast_exit = True
+    app = None
+
     def __init__(self, config_name, backend, root, assets):
         self.engine = ENGINES[backend]
         self.assets = assets
@@ -137,7 +106,9 @@ class WujiWorld:
         return action_spec()
 
     def reset(self, seed, options=None):
-        self.close()
+        self.resources.close()
+        if self.app is None:
+            self.app = start_kit()
         with ExitStack() as resources:
             directory = Path(resources.enter_context(tempfile.TemporaryDirectory()))
             self.sim = self.engine()
@@ -145,7 +116,7 @@ class WujiWorld:
             self.sim.reset(self.config, seed % 10, directory, self.assets, self.ros)
             self.started = time.monotonic()
             self.dispatches = 0
-            self.renderer = Renderer(directory)
+            self.renderer = Renderer(self.app)
             resources.callback(self.renderer.close)
             result = self._observe()
             self.resources = resources.pop_all()
@@ -208,4 +179,9 @@ class WujiWorld:
         return verdict(scores["E2E"], progress)
 
     def close(self):
-        self.resources.close()
+        try:
+            self.resources.close()
+        finally:
+            if self.app is not None:
+                self.app.close()
+                self.app = None
