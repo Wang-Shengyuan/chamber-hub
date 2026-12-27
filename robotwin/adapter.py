@@ -160,6 +160,22 @@ def _selected_rig(rig, names):
         yield
 
 
+_SEED_RANGE = (0, 2**32 - 1)
+
+
+def _seed_range(bounds, parent=_SEED_RANGE):
+    if (
+        not isinstance(bounds, (list, tuple))
+        or len(bounds) != 2
+        or any(type(i) is not int for i in bounds)
+        or not parent[0] <= bounds[0] <= bounds[1] <= parent[1]
+    ):
+        raise ValueError(
+            f"allowed_seed_range must be inclusive [lo, hi] within {parent}"
+        )
+    return tuple(bounds)
+
+
 class RoboTwinWorld:
     def __init__(
         self,
@@ -170,7 +186,13 @@ class RoboTwinWorld:
         include_depth=True,
         reuse_renderer=False,
         lazy_planner=False,
+        allowed_seed_range: list[int] | tuple[int, int] | None = None,
     ):
+        self.allowed_seed_range = (
+            _SEED_RANGE
+            if allowed_seed_range is None
+            else _seed_range(allowed_seed_range)
+        )
         self.root = (
             Path(os.getenv("ROBOTWIN_ROOT", "/opt/RoboTwin")).expanduser().resolve()
         )
@@ -276,10 +298,22 @@ class RoboTwinWorld:
     def reset(self, seed=0, options=None):
         from envs.utils.create_actor import UnStableError
 
+        options = options or {}
+        scene_seed = options.get("scene_seed", seed)
+        lo, hi = _seed_range(
+            options.get("allowed_seed_range", self.allowed_seed_range),
+            self.allowed_seed_range,
+        )
+        if type(scene_seed) is not int or not lo <= scene_seed <= hi:
+            raise ValueError(f"scene_seed must be an integer in [{lo}, {hi}]")
         # As in eval_policy.py, skip only scenes rejected by the stability test.
         self._release_scene(keep_renderer=self.reuse_renderer)
         for offset in range(10):
-            actual = (seed + offset) % (2**32)
+            actual = scene_seed + offset
+            if actual > hi:
+                raise ValueError(
+                    f"scene_seed {actual} exceeds allowed_seed_range [{lo}, {hi}]"
+                )
             while True:
                 try:
                     self._setup(actual)
@@ -537,6 +571,7 @@ def make_world(
     include_depth=True,
     reuse_renderer=False,
     lazy_planner=False,
+    allowed_seed_range: list[int] | tuple[int, int] | None = None,
 ):
     return RoboTwinWorld(
         task_name,
@@ -545,4 +580,5 @@ def make_world(
         include_depth=include_depth,
         reuse_renderer=reuse_renderer,
         lazy_planner=lazy_planner,
+        allowed_seed_range=allowed_seed_range,
     )

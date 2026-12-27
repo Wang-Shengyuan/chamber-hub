@@ -68,8 +68,10 @@ By default, success ends the episode and grading adds no ticks. Set
 `stop_on_success = false` to continue past transient success, leaving the
 worker's early-stop flag off. With `terminal_hold_steps = N`, grading applies
 up to N extra ticks once, then caches the final verdict. These ticks count
-toward the grade's `steps`. Override `hold_action()` to change the default
-zero pose delta and open gripper.
+toward the grade's `steps`. The default `hold_action()` returns seven zeros.
+Robosuite 1.4.0 PandaGripper integrates the sign of the command, so a zero
+holds the current gripper target while the pose delta stays zero. Subclasses
+can override `hold_action()` for other controllers.
 
 For structured actions, add a subclass in your own adapter file and point
 the task's `adapter` at `MyLiberoWorld`. Each yielded vector costs one tick.

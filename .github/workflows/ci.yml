@@ -1,0 +1,24 @@
+name: CPU checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: |
+          uv venv
+          uv pip install pytest ruff git+https://github.com/tsinghua-fib-lab/chamber.git
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - run: ruff check .
+      - run: pytest -q
+      - run: CHAMBER_REGISTRY=$PWD chamber datasets registry --check

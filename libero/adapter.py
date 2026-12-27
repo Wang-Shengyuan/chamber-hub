@@ -242,8 +242,12 @@ class LiberoWorld:
         return osc_steps(self, name, args, limit)
 
     def hold_action(self) -> list[float]:
-        """Zero pose delta with the gripper open. Override for other controllers."""
-        return [0, 0, 0, 0, 0, 0, -1]
+        """Hold pose and gripper target. Override for other controllers.
+
+        Robosuite 1.4.0 PandaGripper integrates the command sign, so zero
+        leaves the target unchanged.
+        """
+        return [0.0] * 7
 
     def grade(self):
         if self._verdict is None:

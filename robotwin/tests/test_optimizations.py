@@ -295,6 +295,39 @@ def test_reuse_failure_retries_same_seed_and_discards_pair(runtime):
     world.close()
 
 
+@pytest.mark.parametrize("bounds", [[-1, 2], [0, 2**32], [3, 1], [True, 2], [0.1, 2]])
+def test_invalid_constructor_seed_range(runtime, bounds):
+    with pytest.raises(ValueError, match="allowed_seed_range"):
+        runtime.world(allowed_seed_range=bounds)
+
+
+def test_independent_scene_seed_and_narrowing(runtime):
+    runtime.task.unstable = 4
+    world = runtime.world(allowed_seed_range=[3, 6])
+    info = world.reset(99, {"scene_seed": 4, "allowed_seed_range": [4, 5]})["info"]
+    assert info["seed"] == info["requested_seed"] == 99
+    assert info["scene_seed"] == 5
+    assert world.reset(3)["info"]["scene_seed"] == 3
+    for bounds in ([2, 6], [3, 7], [5, 4], [True, 4], [4], None):
+        with pytest.raises(ValueError, match="allowed_seed_range"):
+            world.reset(4, {"allowed_seed_range": bounds})
+    for bad in (2, 7, True, 4.0, None):
+        with pytest.raises(ValueError, match="scene_seed"):
+            world.reset(4, {"scene_seed": bad})
+    assert [s for op, s in runtime.calls if op == "setup"] == [4, 5, 3]
+    world.close()
+
+
+@pytest.mark.parametrize("limit", [5, 2**32 - 1])
+def test_no_retry_past_scene_bound(runtime, limit):
+    runtime.task.unstable = limit
+    world = runtime.world()
+    with pytest.raises(ValueError, match="allowed_seed_range"):
+        world.reset(42, {"scene_seed": limit, "allowed_seed_range": [0, limit]})
+    assert [s for op, s in runtime.calls if op == "setup"] == [limit]
+    world.close()
+
+
 def test_unstable_keeps_original_seed_sequence(runtime):
     runtime.task.unstable = 4
     world = runtime.world(reuse_renderer=True, lazy_planner=True)

@@ -136,7 +136,11 @@ chamber datasets registry --check
 ```
 
 The builder reads [registry.toml](registry.toml) for the published Git URL and
-resolves task links to canonical paths. New pulls use the default branch.
+resolves task links to canonical paths. New pulls use the default branch
+unless a release is pinned. To publish a pinned catalog, first commit the
+dataset changes, then set `commit = "<dataset commit SHA>"` in `registry.toml`
+and rebuild. For a separate release artifact, pass `--commit <SHA>` to both
+the build and check commands. The builder never infers a pin from its own HEAD.
 Refresh a cached copy with `chamber datasets pull libero-spatial@1.0 --force`.
 
 Report task, adapter, grading or asset problems in [Hub issues](https://github.com/tsinghua-fib-lab/chamber-hub/issues).

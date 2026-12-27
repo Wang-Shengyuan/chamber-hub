@@ -73,6 +73,11 @@ def make(monkeypatch):
     return lambda **kw: adapter.make_world("suite", 0, 8, 12, **kw)
 
 
+def test_hold_action_preserves_target(make):
+    world = make()
+    assert world.hold_action() == [0.0] * 7
+
+
 def test_explicit_state_and_narrowing(make):
     world = make(allowed_init_range=[1, 4])
     assert world.reset(10)["info"]["init_state_idx"] == 4
