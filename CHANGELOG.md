@@ -3,6 +3,27 @@
 All notable changes to **Chamber Hub** are documented here and published on
 [GitHub Releases](https://github.com/tsinghua-fib-lab/chamber-hub/releases).
 
+## [v0.1.4](https://github.com/tsinghua-fib-lab/chamber-hub/releases/tag/v0.1.4) — 2026-12-27
+
+### Highlights
+- **Official `metric.py` Scoring & Leaderboard Splits for 6 Core Benchmarks**: Added Harbor-style `-i/-o` `metric.py` scripts and leaderboard metadata for `libero`, `robocasa` (official 50-task RoboCasa365 split & `pretrain` kitchens), `robotwin`, `robodojo` (42 logical tasks / 5-dimension equal-weight macro mean), `ruabench` (73 configs / 5 tracks, explicit offline labeling), and `geniesim` (Season I 78 & Season II 50 equal-weight 4-track scores with native `POLICY_BUDGET_WEIGHTED` passthrough across both Isaac and Wuji adapters).
+- **Unified `vlm-tools` Upstream EE/IK & Calibrated Depth Hooks**: Wired all 6 core benchmark adapters to delegate `move_eef` / `wait_steps` / `move_base` / `set_hand` to upstream native EE/IK controllers and verified sub-mm camera deprojection conventions (including RoboTwin `world_to_cam` inversion).
+- **Reproducibility & RL Ergonomics**:
+  - Merged deterministic fixture seeding (`np.random.seed(0)`) for LIBERO & LIBERO-PRO (#2) and OpenVLA per-suite `max_steps` (`220/280/300/520/400`) for LIBERO & LIBERO-Plus (#4).
+  - Fixed `LiberoWorld.hold_action()` to return `[0.0] * 7` (preserving current Robosuite 1.4.0 `PandaGripper` target instead of opening).
+  - Added decoupled `scene_seed` and fail-closed `allowed_seed_range` bounds to `RoboTwinWorld.reset()`.
+  - Added CPU-only PR CI (`.github/workflows/ci.yml`) and documented release commit pinning in `registry.toml`.
+
+### Refresh Local Tasks
+```bash
+chamber datasets pull libero@1.0 --force
+chamber datasets pull robotwin@2.0 --force
+chamber datasets pull robocasa@1.0 --force
+chamber datasets pull geniesim@4.0 --force
+```
+
+---
+
 ## [v0.1.3](https://github.com/tsinghua-fib-lab/chamber-hub/releases/tag/v0.1.3) — 2026-12-26
 
 ### Highlights
