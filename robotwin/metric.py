@@ -7,19 +7,36 @@ from pathlib import Path
 from statistics import fmean
 
 
+def _config_names(record):
+    """Read only episode, plan and declared adapter settings, never a task default."""
+    if record.get("config_name") is not None:
+        yield record["config_name"]
+    for key in ("reset_info", "plan", "metadata", "chamber", "world", "adapter_kwargs"):
+        nested = record.get(key)
+        if isinstance(nested, dict):
+            yield from _config_names(nested)
+
+
 def score(rows):
     groups = {"demo_clean": defaultdict(list), "demo_randomized": defaultdict(list)}
     seen, warnings = set(), []
     for row in rows:
         task = row["task_id"]
-        config = row.get("config_name", "demo_clean")
+        # A failed or missing reset has no runtime config. Its planned difficulty
+        # is still part of the denominator, even when it was the only trial.
+        names = set(_config_names(row))
+        if not names:
+            raise ValueError(f"{task}: missing config_name in episode or plan")
+        if len(names) != 1:
+            raise ValueError(f"{task}: conflicting config_name values: {sorted(names)}")
+        config = names.pop()
         if config not in groups:
             warnings.append(f"Unknown config_name {config} for {task}")
             continue
         groups[config][task].append(
-            row.get("status") != "error" and bool(row.get("success"))
+            row.get("status", "ok") == "ok" and bool(row.get("success"))
         )
-        scene = row.get("scene_seed")
+        scene = row.get("scene_seed", (row.get("reset_info") or {}).get("scene_seed"))
         key = (task, config, scene)
         if scene is not None:
             if key in seen:

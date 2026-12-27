@@ -1,6 +1,7 @@
 """Fast checks without LIBERO assets, EGL or torch."""
 
 import importlib.util
+import random
 import sys
 import tomllib
 from collections import Counter
@@ -162,3 +163,69 @@ def test_archived_reset_does_not_depend_on_global_rng_history(monkeypatch):
     np.random.random(17)
     world.reset(1)
     np.testing.assert_array_equal(*draws)
+
+
+@pytest.mark.parametrize("archived", [True, False])
+@pytest.mark.parametrize("failure", [None, "create", "reset", "observe"])
+def test_reset_scopes_both_rngs(archived, failure):
+    world = adapter.LiberoProWorld.__new__(adapter.LiberoProWorld)
+    world.states = [0, 1] if archived else None
+    world.env, world.occlusion, world.case = None, False, None
+    draws = {}
+
+    def sample(stage):
+        draws[stage] = np.random.random(3), random.random()
+        if stage == failure:
+            raise RuntimeError(stage)
+
+    def create():
+        sample("create")
+        return NS(
+            get_sim_state=lambda: 7,
+            reset=lambda: sample("reset"),
+            set_init_state=lambda state: None,
+            step=lambda action: ({}, 0, False, {}),
+        )
+
+    world._create = create
+    world._observe = lambda: sample("observe")
+    numpy_state, python_state = np.random.get_state(), random.getstate()
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            world.reset(57)
+    else:
+        world.reset(57)
+    np.testing.assert_equal(np.random.get_state(), numpy_state)
+    assert random.getstate() == python_state
+    if not archived:
+        # Generated states seed both generators before construction with 57 % 50.
+        np.testing.assert_array_equal(
+            draws["create"][0], np.random.RandomState(7).random(3)
+        )
+        assert draws["create"][1] == random.Random(7).random()
+    elif failure != "create":
+        np.testing.assert_array_equal(
+            draws["reset"][0], np.random.RandomState(0).random(3)
+        )
+
+
+def test_reset_clears_accumulated_object_property_initializers(monkeypatch):
+    world = adapter.LiberoProWorld.__new__(adapter.LiberoProWorld)
+    world.states, world.occlusion, world.case = [0, 1], False, None
+    inits = ["stale"]
+    lengths = []
+
+    def reset_like_libero():
+        inits.append("sampler")
+        lengths.append(len(inits))
+
+    world.env = NS(
+        object_property_initializers=inits,
+        reset=reset_like_libero,
+        set_init_state=lambda state: None,
+        step=lambda action: ({}, 0, False, {}),
+    )
+    monkeypatch.setattr(world, "_observe", lambda *a, **k: {}, raising=False)
+    world.reset(0)
+    world.reset(1)
+    assert lengths == [1, 1]

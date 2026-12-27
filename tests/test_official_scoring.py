@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import random
 import subprocess
 import sys
 import time
@@ -11,6 +12,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from chamber.rollout.adapters.task import native_world_config
+from chamber.scoring import score_runs
+from chamber.spec.dataset import load_dataset
+from chamber.spec.resolve import resolve_task
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -148,6 +153,84 @@ def test_robocasa_reset_selects_kitchens(monkeypatch, options, expected):
     assert task["metadata"]["chamber"]["world"]["max_steps"] == 750
 
 
+def test_robotwin_default_preserves_task_settings():
+    tasks = load_dataset(ROOT / "robotwin/dataset.toml").task_dirs()
+    assert len(tasks) == 50
+    for path in tasks:
+        world = read(path / "task.toml")["metadata"]["chamber"]["world"]
+        task = resolve_task(path)
+        config = native_world_config(task)
+        kwargs = world["adapter_kwargs"]
+        assert kwargs["task_name"] == path.name.removeprefix("robotwin-").replace(
+            "-", "_"
+        )
+        clean = {**kwargs, "config_name": "demo_clean"}
+        assert config["adapter_kwargs"] == clean
+        assert task.source.data["metadata"]["chamber"]["world"] == {
+            **world,
+            "adapter_kwargs": clean,
+        }
+        hard = native_world_config(
+            task, adapter_kwargs={"config_name": "demo_randomized"}
+        )
+        assert hard["adapter_kwargs"] == {**kwargs, "config_name": "demo_randomized"}
+
+
+@pytest.mark.parametrize("failure", ["error", "missing"])
+def test_robotwin_planned_hard_failure_before_reset(tmp_path, failure):
+    name = "robotwin/robotwin-beat-block-hammer"
+    hard = "demo_randomized"
+    plan = [
+        {"task_id": name, "seed": i, "metadata": {"config_name": hard}}
+        for i in range(2)
+    ]
+    rows = [episode(name, config_name=hard, reset_info={"config_name": hard})]
+    if failure == "error":
+        rows.append(episode(name, seed=1, status="error", reset_info=None))
+    (tmp_path / "manifest.json").write_text(json.dumps({"episodes": plan}))
+    (tmp_path / "episodes.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+    report = score_runs([tmp_path], dataset=ROOT / "robotwin")["official_score"]
+    assert report["by_config"][hard]["success_rate"] == 0.5
+    assert report["by_config"]["demo_clean"]["success_rate"] is None
+    assert report["by_config"]["demo_clean"]["tasks"] == 0
+
+
+@pytest.mark.parametrize(
+    "planned",
+    [
+        {"plan": {"config_name": "demo_randomized"}},
+        {"metadata": {"config_name": "demo_randomized"}},
+        {"plan": {"metadata": {"config_name": "demo_randomized"}}},
+        {"plan": {"adapter_kwargs": {"config_name": "demo_randomized"}}},
+    ],
+)
+def test_robotwin_nested_config_and_conflict(monkeypatch, planned):
+    score = load(monkeypatch, "metric", "robotwin").score
+    success = episode("lift_pot", reset_info={"config_name": "demo_randomized"})
+    missing = episode("lift_pot", seed=1, status="missing", **planned)
+    groups = score([success, missing])["by_config"]
+    assert groups["demo_randomized"]["success_rate"] == 0.5
+    assert groups["demo_clean"]["success_rate"] is None
+    with pytest.raises(ValueError, match="conflicting config_name"):
+        score(
+            [episode("lift_pot", reset_info={"config_name": "demo_clean"}, **planned)]
+        )
+
+
+def test_robotwin_rejects_ambiguous_and_conflicting_config(monkeypatch):
+    score = load(monkeypatch, "metric", "robotwin").score
+    easy = episode("lift_pot", config_name="demo_clean")
+    hard = episode("lift_pot", seed=1, config_name="demo_randomized")
+    unknown = episode("lift_pot", seed=2, status="error")
+    for rows in ([unknown], [hard, unknown], [unknown, easy, hard]):
+        with pytest.raises(ValueError, match="missing config_name"):
+            score(rows)
+    with pytest.raises(ValueError, match="conflicting config_name"):
+        score([dict(hard, reset_info={"config_name": "demo_clean"})])
+
+
 def test_robotwin_difficulties_and_collision(tmp_path):
     name = "robotwin/robotwin-beat-block-hammer"
     report = run(
@@ -204,6 +287,98 @@ def test_robodojo_pairs_before_dimension_macro(tmp_path):
         tmp_path, "robodojo", full + [episode("push_T", False, seed=25, raw_score=0)]
     )
     assert not report["warnings"] and report["score"] == 100
+
+
+def test_robodojo_layout_order_is_independent_of_shard_order(tmp_path):
+    rows = [
+        episode(
+            "fasten_screws",
+            i >= 50,
+            seed=i,
+            reset_info={"layout": str(i)},
+            raw_score=100 if i >= 50 else 0,
+        )
+        for i in range(55)
+    ]
+    shuffled = rows.copy()
+    random.Random(123).shuffle(shuffled)
+    report = run(tmp_path, "robodojo", rows)
+    assert report == run(tmp_path, "robodojo", rows[::-1])
+    assert report == run(tmp_path, "robodojo", shuffled)
+    assert report["score"] == report["by_task"]["fasten_screws"]["score"] == 0
+    assert report["layout_diagnostics"]["fasten_screws"]["excess"] == list(
+        range(50, 55)
+    )
+
+
+def test_robodojo_missing_failed_and_duplicate_layouts(tmp_path):
+    rows = [
+        episode("fasten_screws", requested_seed=55 + i, group_index=1, raw_score=100)
+        for i in range(55)
+        if i != 2  # Missing even as a placeholder.
+    ]
+    rows[0].update(status="error")
+    rows[1].update(status="error", error="missing episode")
+    # Later seeds and siblings must not replace the canonical failed trial.
+    rows += [
+        episode("fasten_screws", layout="0", requested_seed=110, raw_score=100),
+        episode(
+            "fasten_screws",
+            reset_info={"layout": "3"},
+            requested_seed=58,
+            group_index=0,
+            status="error",
+            raw_score=100,
+        ),
+        episode(
+            "fasten_screws", layout=4, requested_seed=1, status="missing", raw_score=100
+        ),
+    ]
+    report = run(tmp_path, "robodojo", rows)
+    assert report == run(tmp_path, "robodojo", rows[::-1])
+    assert report["score"] == report["success_rate"] == 90
+    diagnostics = report["layout_diagnostics"]["fasten_screws"]
+    assert diagnostics["excess"] == list(range(50, 55))
+    assert diagnostics["duplicates"] == [0, 3, 4]
+    assert diagnostics["missing"] == [1, 2, 4]
+
+
+def test_robodojo_prefers_seed_then_group_and_breaks_exact_ties(tmp_path):
+    # Runtime layout takes precedence over the seed modulo. Only the first
+    # planned sibling counts, regardless of which sibling has the higher score.
+    first = episode(
+        "build_tower",
+        reset_info={"layout": 0},
+        requested_seed=7,
+        group_index=1,
+        raw_score=80,
+    )
+    second = episode("build_tower", layout=1, requested_seed=9, raw_score=100)
+    rows = [
+        first,
+        dict(first, group_index=2, status="error"),
+        dict(first, requested_seed=8, group_index=0, status="error"),
+        second,
+        dict(second, status="error"),
+    ]
+    report = run(tmp_path, "robodojo", rows)
+    assert report == run(tmp_path, "robodojo", rows[::-1])
+    assert report["by_task"]["build_tower"] == {"score": 40, "success_rate": 50}
+    assert report["layout_diagnostics"]["build_tower"]["duplicates"] == [0, 1]
+
+
+def test_robodojo_each_variant_has_its_own_layout_window(tmp_path):
+    rows = [episode("push_T", seed=i, raw_score=100) for i in range(1, 55)]
+    rows += [
+        episode("push_T_random", i >= 25, seed=30 + i, raw_score=100 if i >= 25 else 0)
+        for i in range(30)
+    ]
+    report = run(tmp_path, "robodojo", rows[::-1])
+    assert report["by_task"]["push_T"] == {"score": 48, "success_rate": 48}
+    assert report["layout_diagnostics"]["push_T"]["missing"] == [0]
+    assert report["layout_diagnostics"]["push_T_random"]["excess"] == list(
+        range(25, 30)
+    )
 
 
 def test_ruabench_offline_all_configs(tmp_path):

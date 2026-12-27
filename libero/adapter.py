@@ -12,6 +12,16 @@ import numpy as np
 CAMERAS = {"agentview": "agentview", "wrist": "robot0_eye_in_hand"}
 
 
+@contextmanager
+def _preserve_rng():
+    """Keep simulator construction and fixture sampling local to the call."""
+    state = np.random.get_state()
+    try:
+        yield
+    finally:
+        np.random.set_state(state)
+
+
 def benchmarks():
     """Initialize LIBERO without prompting or changing a user's configuration."""
     import libero
@@ -71,6 +81,7 @@ class LiberoWorld:
     principal_point = "edge"
     stop_on_success = True
 
+    @_preserve_rng()
     def __init__(
         self,
         suite: str,
@@ -118,6 +129,7 @@ class LiberoWorld:
         )
         self._steps = 0
 
+    @_preserve_rng()
     def reset(self, seed=0, options=None):
         self.tool_closure = None
         options = options or {}
@@ -126,7 +138,12 @@ class LiberoWorld:
         if type(index) is not int or not lo <= index <= hi:
             raise ValueError(f"init_state_idx must be an integer in [{lo}, {hi}]")
         # LIBERO samples fixture poses from the global NumPy RNG and stores them in the
-        # model, which set_init_state() does not restore.
+        # model, which set_init_state() does not restore. BDDLBaseDomain also appends
+        # property samplers on every reset without clearing the list, shifting the RNG
+        # stream on warm resets for tasks with drawers, cabinets, or stoves.
+        sim_env = getattr(self.env, "env", self.env)
+        if hasattr(sim_env, "object_property_initializers"):
+            sim_env.object_property_initializers.clear()
         np.random.seed(0)
         self.env.reset()
         self.env.set_init_state(self.states[index])

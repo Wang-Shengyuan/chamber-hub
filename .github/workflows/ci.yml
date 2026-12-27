@@ -1,6 +1,8 @@
 name: CPU checks
 
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -11,13 +13,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b
         with:
           python-version: "3.12"
       - run: |
           uv venv
-          uv pip install pytest ruff git+https://github.com/tsinghua-fib-lab/chamber.git
+          uv pip install pytest ruff scipy git+https://github.com/tsinghua-fib-lab/chamber.git
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - run: ruff check .
       - run: pytest -q

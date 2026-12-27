@@ -6,6 +6,9 @@ description = "RoboTwin 2.0 interactive bimanual manipulation (50 tasks)"
 kind = "world"
 tasks = ["tasks/*"]
 
+[defaults.chamber.world.adapter_kwargs]
+config_name = "demo_clean"
+
 [runtime]
 graphics = "vulkan"
 

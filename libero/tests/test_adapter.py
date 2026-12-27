@@ -211,7 +211,44 @@ def test_reset_does_not_depend_on_global_rng_history(make):
     reset = world.env.reset
     # Stand-in for LIBERO sampling fixture poses during reset.
     world.env.reset = lambda: (reset(), draws.append(np.random.random(3)))
+    before = np.random.get_state()
     world.reset(2)
+    np.testing.assert_equal(np.random.get_state(), before)
+    np.testing.assert_array_equal(draws[0], np.random.RandomState(0).random(3))
     np.random.random(17)
     world.reset(2)
     np.testing.assert_array_equal(*draws)
+
+
+@pytest.mark.parametrize("stage", ["create", "reset", "observe"])
+def test_restore_rng_on_failure(monkeypatch, make, stage):
+    def fail(*args, **kwargs):
+        np.random.standard_normal()
+        raise RuntimeError(stage)
+
+    if stage == "observe":
+        monkeypatch.setattr(adapter.LiberoWorld, "_observe", fail)
+    else:
+        method = "__init__" if stage == "create" else "reset"
+        monkeypatch.setattr(OffScreenRenderEnv, method, fail)
+    before = np.random.get_state()
+    with pytest.raises(RuntimeError, match=stage):
+        make().reset(2)
+    np.testing.assert_equal(np.random.get_state(), before)
+
+
+def test_reset_clears_accumulated_object_property_initializers(make):
+    world = make()
+    world.env.object_property_initializers = ["stale"]
+    lengths = []
+    orig_reset = world.env.reset
+
+    def reset_like_libero():
+        world.env.object_property_initializers.append("sampler")
+        lengths.append(len(world.env.object_property_initializers))
+        return orig_reset()
+
+    world.env.reset = reset_like_libero
+    world.reset(0)
+    world.reset(1)
+    assert lengths == [1, 1]

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import tomllib
 from collections import defaultdict
 from pathlib import Path
 from statistics import fmean
@@ -67,6 +68,65 @@ def average(values):
     return {key: fmean(v[key] for v in values) for key in ("score", "success_rate")}
 
 
+def _trial(row, layout_count):
+    info = row.get("reset_info") or {}
+    seed = row.get("requested_seed")
+    if seed is None:
+        seed = row.get("seed")
+    layout = row.get("layout")
+    if layout is None:
+        layout = info.get("layout")
+    if layout is None:
+        if seed is None:
+            raise ValueError(f"{row['task_id']}: missing layout and requested seed")
+        layout = int(seed) % layout_count
+    layout = int(layout)
+    if layout < 0:
+        raise ValueError(f"{row['task_id']}: negative layout {layout}")
+    group = row.get("group_index")
+    status = row.get("status", "ok")
+    missing = status == "missing" or row.get("error") == "missing episode"
+    ok = status == "ok" and not missing
+    # Sort by the planned identity. For identical keys, keep the conservative
+    # result so a conflicting duplicate cannot improve the score by arriving first.
+    return (
+        layout,
+        int(seed) if seed is not None else layout,
+        int(group) if group is not None else -1,
+        not missing,
+        float(row.get("raw_score") or 0) if ok else 0.0,
+        100.0 * bool(ok and row.get("success")),
+    )
+
+
+def _variant(name, rows, limit):
+    slug = "robodojo-" + name.lower().replace("_", "-")
+    path = Path(__file__).parent / "tasks" / slug / "task.toml"
+    meta = tomllib.loads(path.read_text())["metadata"]["chamber"]
+    count = meta["episode_space"]["count"]
+    slots, duplicates = {}, set()
+    missing = set(range(limit))
+    for layout, _, _, recorded, points, success in sorted(
+        _trial(r, count) for r in rows
+    ):
+        if layout in slots:
+            duplicates.add(layout)
+            continue
+        slots[layout] = {"score": points, "success_rate": success}
+        if recorded:
+            missing.discard(layout)
+
+    # Preserve short prefix runs. Gaps inside the prefix count as zero, and no
+    # layout beyond the official window can fill a missing or failed slot.
+    window = range(min(limit, max(slots) + 1))
+    zero = {"score": 0.0, "success_rate": 0.0}
+    return average([slots.get(i, zero) for i in window]), {
+        "excess": sorted(i for i in slots if i >= limit),
+        "duplicates": sorted(duplicates),
+        "missing": sorted(missing),
+    }
+
+
 def score(rows):
     configs = defaultdict(list)
     for row in rows:
@@ -77,32 +137,33 @@ def score(rows):
             .replace("-", "_")
             .lower()
         )
-        ok = row.get("status") != "error"
-        configs[task].append(
-            {
-                "score": float(row.get("raw_score") or 0) if ok else 0.0,
-                "success_rate": 100.0 * bool(ok and row.get("success")),
-            }
-        )
+        configs[task].append(row)
     dimensions, logical, warnings = {}, {}, []
+    diagnostics = {}
     short = False
     for dim, names in DIMENSIONS.items():
         tasks = []
         paired = dim == "Generalization"
         limit = 25 if paired else 50
         for name in names:
-            keys = [name.lower()]
+            keys = [name]
             if paired:
-                keys.append(name.lower() + "_random")
-            if not any(k in configs for k in keys):
+                keys.append(name + "_random")
+            variants = []
+            for key in keys:
+                if key.lower() in configs:
+                    result, diagnostics[key] = _variant(
+                        key, configs[key.lower()], limit
+                    )
+                    variants.append(result)
+                    short |= bool(diagnostics[key]["missing"])
+            if not variants:
                 continue
-            if not all(k in configs for k in keys):
+            if len(variants) != len(keys):
                 warnings.append(f"Unpaired Generalization task: {name}")
                 continue
-            short |= any(len(configs[k]) < limit for k in keys)
             # The adapter reports native points (0–100). Equal variant weights
             # still apply on short runs with unequal numbers of trials.
-            variants = [average(configs[k][:limit]) for k in keys]
             logical[name] = average(variants)
             tasks.append(logical[name])
         if tasks:
@@ -119,6 +180,7 @@ def score(rows):
         ),
         "by_dimension": dimensions,
         "by_task": logical,
+        "layout_diagnostics": diagnostics,
         "warnings": warnings,
     }
 

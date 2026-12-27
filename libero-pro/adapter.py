@@ -119,6 +119,17 @@ def load_states(path):
 
 
 @contextmanager
+def _preserve_rng():
+    """Generated episodes seed both RNGs before constructing the environment."""
+    numpy_state, python_state = np.random.get_state(), random.getstate()
+    try:
+        yield
+    finally:
+        np.random.set_state(numpy_state)
+        random.setstate(python_state)
+
+
+@contextmanager
 def _skip_cameras(env):
     observables = getattr(env, "_observables", {})
     disabled = []
@@ -227,6 +238,7 @@ class LiberoProWorld:
             camera_depths=True,
         )
 
+    @_preserve_rng()
     def reset(self, seed=0, options=None):
         if self.states is None:
             # Mirror notebooks/generate_init_states.py: capture a fresh constructor
@@ -245,6 +257,9 @@ class LiberoProWorld:
             initial = self.states[seed % len(self.states)]
             # Fixture poses come from the global RNG and are not part of the saved state.
             np.random.seed(0)
+        sim_env = getattr(self.env, "env", self.env)
+        if hasattr(sim_env, "object_property_initializers"):
+            sim_env.object_property_initializers.clear()
         self.env.reset()
         if self.occlusion:
             cfg = self.case.spec.perturbation_config["object_placement"]
