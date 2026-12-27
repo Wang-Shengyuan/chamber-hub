@@ -15,5 +15,8 @@ count = 50
 [runtime]
 graphics = "egl"
 
+[defaults.chamber.world.adapter_kwargs]
+split = "pretrain"
+
 [defaults.chamber.world.deps]
 docker_image = "chamber-robocasa:1.0.1"

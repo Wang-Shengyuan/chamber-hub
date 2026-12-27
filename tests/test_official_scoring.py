@@ -1,5 +1,6 @@
 """Offline CLI contract, published task inventories, and native evidence."""
 
+import hashlib
 import importlib.util
 import json
 import random
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from chamber.cli.checkpoint import Checkpoint
 from chamber.rollout.adapters.task import native_world_config
-from chamber.scoring import _episode_space_coverage, score_runs
+from chamber.scoring import score_runs
 from chamber.spec.dataset import load_dataset
 from chamber.spec.resolve import resolve_task
 
@@ -59,18 +60,58 @@ def episode(task, success=True, **values):
 @pytest.mark.parametrize(
     "name,main,catalog", [("libero", 40, 130), ("robocasa", 50, 370)]
 )
-def test_official_episode_scope(name, main, catalog):
+def test_official_episode_scope(tmp_path, name, main, catalog):
     dataset = load_dataset(ROOT / name / "dataset.toml")
     selected = dataset.task_dirs(dataset.official_tasks, tags=dataset.official_tags)
     assert len(selected) == main and len(dataset.all_task_dirs()) == catalog
     ids = [read(path / "task.toml")["task"]["name"] for path in selected]
-    plan = [{"task_id": task, "seed": i} for i in range(50) for task in ids]
-    partial = _episode_space_coverage(dataset, plan[:main])
+
+    def coverage(count):
+        rows = [
+            episode(
+                task,
+                seed=i,
+                **({"layout": i} if name == "libero" else {"split": "pretrain"}),
+            )
+            for i in range(count)
+            for task in ids
+        ]
+        (tmp_path / "episodes.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows)
+        )
+        report = score_runs([tmp_path], dataset=dataset)
+        assert report["official_score"]["score"] == 1
+        assert report["official_score"]["official_score_available"] is (count == 50)
+        return report["coverage"]["episode_space"]
+
+    partial = coverage(1)
     assert partial["planned"] == main and partial["status"] == "partial"
-    full = _episode_space_coverage(dataset, plan)
+    full = coverage(50)
     assert full["planned"] == full["declared"] == main * 50
     assert full["status"] == "full" and not full["incomplete_tasks"]
     assert full["full_catalog"]["declared"] == catalog * 50
+
+
+def test_libero_requires_actual_distinct_initial_states(monkeypatch):
+    score = load(monkeypatch, "metric", "libero").score
+    tasks = load_dataset(ROOT / "libero/dataset.toml").task_dirs(
+        tags=["leaderboard_40"]
+    )
+    rows = [
+        episode(path.name, seed=i, reset_info={"init_state_idx": 0})
+        for path in tasks
+        for i in range(50)
+    ]
+    assert len(rows) == 2000
+    with pytest.raises(ValueError, match="repeated init_state_idx"):
+        score(rows)
+    with pytest.raises(ValueError, match="invalid init_state_idx"):
+        score([dict(rows[0], reset_info={"init_state_idx": 50})])
+    with pytest.raises(ValueError, match="conflicting init_state_idx"):
+        score([dict(rows[0], layout=1)])
+    legacy = score(dict(row, reset_info=None) for row in rows)
+    assert legacy["leaderboard_episodes"] == 0 and legacy["warnings"]
+    assert legacy["official_score_available"] is False
 
 
 def test_libero_budget_and_macro(tmp_path):
@@ -132,6 +173,38 @@ def test_robocasa_membership_and_aliases(tmp_path):
     assert report["tasks"] == 3 and report["warnings"]
 
 
+def test_robocasa_only_scores_pretrain_trials(tmp_path):
+    task = "robocasa/robocasa-opendrawer"
+    world = resolve_task(ROOT / "robocasa/tasks/robocasa-opendrawer")
+    assert native_world_config(world)["adapter_kwargs"]["split"] == "pretrain"
+    official = [
+        episode(task, seed=i, reset_info={"split": "pretrain", "trial_index": i})
+        for i in range(50)
+    ]
+    extra = [episode(task, False, seed=i, split="pretrain") for i in range(50, 100)]
+    extra += [
+        episode(task, False, seed=0, split="target"),
+        episode(task, False, reset_info={"split": "target"}),
+        episode(task, False, seed=0, actual_seed=50),
+        episode(task, False, seed=-1),
+        episode(
+            task,
+            False,
+            seed=0,
+            status="missing",
+            plan={"adapter_kwargs": {"split": "target"}},
+        ),
+    ]
+    rows = official + extra
+    report = run(tmp_path, "robocasa", rows)
+    assert report == run(tmp_path, "robocasa", rows[::-1])
+    assert report["score"] == report["by_split"]["atomic_seen"] == 1
+    assert report["leaderboard_episodes"] == 50
+    assert any("split" in warning for warning in report["warnings"])
+    assert any("seed" in warning for warning in report["warnings"])
+    assert run(tmp_path, "robocasa", extra)["score"] is None
+
+
 @pytest.mark.parametrize(
     "options, expected", [({}, "pretrain"), ({"split": "target"}, "target")]
 )
@@ -168,7 +241,7 @@ def test_robocasa_reset_selects_kitchens(monkeypatch, options, expected):
     world._observe = dict
     info = world.reset(7)["info"]
     assert calls[0]["split"] == info["split"] == expected
-    assert calls[0]["seed"] == 7
+    assert calls[0]["seed"] == info["seed"] == info["trial_index"] == 7
     task = read(ROOT / "robocasa/tasks/robocasa-opendrawer/task.toml")
     assert task["metadata"]["chamber"]["world"]["max_steps"] == 750
     sys.modules["robocasa"].__version__ = "1.0.0"
@@ -283,6 +356,8 @@ def test_robotwin_raw_seeds_are_not_screened_manifests(monkeypatch):
         for path in (ROOT / "robotwin/tasks").glob("robotwin-*")
     ]
     report = score(rows)
+    assert report["official_score_available"] is False
+    assert report["status"] == "diagnostic_only"
     assert any("raw or unknown" in w for w in report["warnings"])
     assert any("0/50 tasks have 100" in w for w in report["warnings"])
     plan = {"source": "manifest", "sha256": "a" * 64, "count": 100}
@@ -290,10 +365,55 @@ def test_robotwin_raw_seeds_are_not_screened_manifests(monkeypatch):
     by_config = score([fixed])["by_config"]["demo_clean"]
     assert by_config["scene_sources"] == ["manifest"]
     assert by_config["scene_manifests"][fixed["task_id"]]["sha256"] == plan["sha256"]
+    assert by_config["scene_manifests"][fixed["task_id"]]["verified"] is False
     other = dict(fixed, native_scores={"scene_plan": dict(plan, sha256="b" * 64)})
     for order in ([fixed, other], [other, fixed]):
         with pytest.raises(ValueError, match="conflicting scene manifest"):
             score(order)
+
+
+def test_robotwin_verifies_indexed_scenes_after_shard_merge(monkeypatch):
+    score = load(monkeypatch, "metric", "robotwin").score
+    scenes = list(range(100000, 100100))
+    digest = hashlib.sha256(
+        json.dumps(scenes, separators=(",", ":")).encode()
+    ).hexdigest()
+    plan = {"source": "manifest", "count": 100, "sha256": digest}
+    rows = [
+        episode(
+            "robotwin-lift-pot",
+            seed=i,
+            config_name="demo_clean",
+            reset_info={"requested_seed": i, "scene_seed": scene},
+            native_scores={"scene_plan": plan},
+        )
+        for i, scene in enumerate(scenes)
+    ]
+    report = score(rows)
+    assert report == score(rows[1::2] + rows[::2])
+    clean = report["by_config"]["demo_clean"]
+    assert clean["scene_manifests"]["robotwin-lift-pot"]["verified"] is True
+    assert report["official_score_available"] is False
+    full = score(
+        dict(row, task_id=path.name)
+        for path in (ROOT / "robotwin/tasks").glob("robotwin-*")
+        for row in rows
+    )
+    assert full["official_score_available"] is True
+    assert full["by_config"]["demo_randomized"]["official_score_available"] is False
+    with pytest.raises(ValueError, match="duplicate episode index"):
+        score([*rows, rows[0]])
+    with pytest.raises(ValueError, match="outside scene manifest"):
+        score(
+            [
+                *rows[:-1],
+                dict(rows[-1], seed=100, reset_info={"scene_seed": scenes[-1]}),
+            ]
+        )
+    for row, scene in zip(rows, reversed(scenes), strict=True):
+        row["reset_info"]["scene_seed"] = scene
+    with pytest.raises(ValueError, match="manifest digest mismatch"):
+        score(rows)
 
 
 def test_robotwin_difficulties_and_collision(tmp_path):
@@ -625,12 +745,10 @@ def test_geniesim_valid_episode_weighting_and_unrounded_tracks(tmp_path):
     assert season["score"] == pytest.approx(200 / 3)
 
 
-@pytest.mark.parametrize("value", [None, True, -0.1, 1.01, float("nan")])
-def test_geniesim_rejects_invalid_or_missing_budget(monkeypatch, value):
+@pytest.mark.parametrize("value", [True, "0", -0.1, 1.01, float("nan")])
+def test_geniesim_rejects_invalid_budget(monkeypatch, value):
     metric = load(monkeypatch, "metric")
-    native = {"WEIGHTED": 1, "STEPS": [{"score": 1}]}
-    if value is not None:
-        native["POLICY_BUDGET_WEIGHTED"] = value
+    native = {"POLICY_BUDGET_WEIGHTED": value, "STEPS": [{"score": 1}]}
     with pytest.raises(ValueError, match="POLICY_BUDGET_WEIGHTED"):
         metric.score([episode("g2op_if_pick_block_color", native_scores=native)])
 
@@ -641,13 +759,69 @@ def test_geniesim_unmonitored_task_preserves_diagnostic_summary(tmp_path):
         native_scores={"E2E": 1, "STEPS": [{"name": "stack", "score": 1}]},
     )
     (tmp_path / "episodes.jsonl").write_text(json.dumps(row) + "\n")
-    with pytest.raises(ValueError, match="POLICY_BUDGET_WEIGHTED"):
-        score_runs([tmp_path], dataset=ROOT / "geniesim")
-    report = score_runs(
-        [tmp_path], dataset=ROOT / "geniesim", allow_metric_rejection=True
+    result = run(tmp_path, "geniesim", [row])
+    assert result["official_score_available"] is False
+    assert result["status"] == "diagnostic_only"
+    assert "no native PolicyDispatchBudget monitor" in result["reason"]
+    season = result["season_i"]
+    track = season["by_track"]["spatial"]
+    assert season["e2e"] == track["ader"] == 100
+    assert "score" not in season and "score" not in track
+    report = score_runs([tmp_path], dataset=ROOT / "geniesim")
+    assert report["completed"] == 1 and report["official_score"] == result
+
+
+def test_geniesim_mixed_coverage_keeps_progress_without_budget_means(tmp_path):
+    rows = [
+        episode(path.name, native_scores={"E2E": 0, "STEPS": [{"score": 0.25}]})
+        for path in (ROOT / "geniesim/tasks").glob("*_*")
+        if path.name.split("_")[1] in {"if", "manip", "spatial", "robust", "s2r"}
+    ]
+    assert len(rows) == 86
+    rows.append(
+        episode(
+            "g2crsbwuji_dexmanip_stack_bowls",
+            native_scores={"POLICY_BUDGET_WEIGHTED": 1},
+        )
     )
-    assert report["completed"] == 1 and report["official_score"] is None
-    assert "no native PolicyDispatchBudget monitor" in report["official_score_error"]
+    result = run(tmp_path, "geniesim", rows)
+    assert result == run(tmp_path, "geniesim", rows[::-1])
+    assert (
+        result["status"] == "diagnostic_only" and not result["official_score_available"]
+    )
+    assert result["season_i"]["ader"] == result["g1"]["ader"] == 25
+    assert result["season_ii"]["e2e"] == 100
+    assert all(
+        "score" not in result[group] for group in ("season_i", "season_ii", "g1")
+    )
+
+
+@pytest.mark.parametrize("bad", ["0", True, None, -1, 1.1, float("inf"), float("nan")])
+def test_geniesim_rejects_corrupt_e2e_before_diagnostics(monkeypatch, bad):
+    adapter = load(monkeypatch, "adapter")
+    metric = load(monkeypatch, "metric")
+    scores = {"E2E": bad, "STEPS": [{"score": 1}]}
+    with pytest.raises(ValueError, match="E2E"):
+        adapter.native_verdict({"scores": scores}, 1)
+    with pytest.raises(ValueError, match="E2E"):
+        metric.score([episode("g2op_spatial_stack_bowls", native_scores=scores)])
+
+
+def test_geniesim_corrupt_diagnostics_fail_cli(tmp_path, capfd):
+    row = episode("g2op_spatial_stack_bowls", native_scores={"E2E": "0"})
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        run(tmp_path, "geniesim", [row])
+    assert exc.value.returncode == 2 and "E2E" in capfd.readouterr().err
+
+
+def test_geniesim_invalid_stages_cannot_cancel_out(monkeypatch):
+    adapter = load(monkeypatch, "adapter")
+    metric = load(monkeypatch, "metric")
+    scores = {"E2E": 0, "STEPS": [{"score": -1}, {"score": 2}]}
+    with pytest.raises(ValueError, match="STEPS.score"):
+        adapter.native_verdict({"scores": scores}, 1)
+    with pytest.raises(ValueError, match="STEPS.score"):
+        metric.score([episode("g2op_spatial_stack_bowls", native_scores=scores)])
 
 
 def test_geniesim_preflight_reports_all_missing_evidence(monkeypatch):

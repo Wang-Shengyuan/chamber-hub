@@ -1,7 +1,9 @@
 """RoboTwin 2.0. Report Easy and Hard independently and audit resampled scenes."""
 
 import argparse
+import hashlib
 import json
+import re
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -18,20 +20,96 @@ def _config_names(record):
             yield from _config_names(nested)
 
 
+def _seed(row, *keys):
+    values = set()
+    for source in (row, row.get("reset_info") or {}):
+        for key in keys:
+            value = source.get(key)
+            if value is None:
+                continue
+            if type(value) is not int or not 0 <= value < 2**32:
+                raise ValueError(f"{row['task_id']}: invalid {key} {value!r}")
+            values.add(value)
+    if len(values) > 1:
+        raise ValueError(f"{row['task_id']}: conflicting {keys[0]} values")
+    return next(iter(values), None)
+
+
+def _manifest_identity(label, plan):
+    digest, count = plan.get("sha256"), plan.get("count")
+    if (
+        type(count) is not int
+        or count <= 0
+        or not isinstance(digest, str)
+        or not re.fullmatch("[0-9a-f]{64}", digest)
+    ):
+        raise ValueError(f"{label}: invalid scene manifest digest or count")
+    return digest, count
+
+
+def _verify_manifest(label, manifest, scenes):
+    digest, count = manifest
+    if any(index >= count for index in scenes):
+        raise ValueError(f"{label}: episode index outside scene manifest")
+    # An incomplete shard cannot authenticate the full list. Never hash a
+    # sorted set of scenes: the index-to-scene assignment is part of the plan.
+    verified = len(scenes) == count
+    if verified:
+        ordered = [scenes[i] for i in range(count)]
+        payload = json.dumps(ordered, separators=(",", ":")).encode()
+        if hashlib.sha256(payload).hexdigest() != digest:
+            raise ValueError(f"{label}: scene manifest digest mismatch")
+    return {"sha256": digest, "count": count, "verified": verified}
+
+
+def _audit_task(task, config, rows, warnings):
+    label = f"{task} ({config})"
+    scenes, indices = {}, {}
+    seen, sources = set(), set()
+    manifest = None
+    for row in rows:
+        scene = _seed(row, "scene_seed")
+        if scene is not None:
+            if scene in seen:
+                warnings.append(f"Duplicate scene_seed {scene} in {label}")
+            seen.add(scene)
+        if row.get("status", "ok") != "ok":
+            continue
+        plan = (row.get("native_scores") or {}).get("scene_plan") or {}
+        source = plan.get("source", "unknown")
+        sources.add(source)
+        index = _seed(row, "seed_idx", "requested_seed", "seed")
+        if source == "manifest":
+            identity = _manifest_identity(label, plan)
+            if manifest is not None and identity != manifest:
+                raise ValueError(f"{label}: conflicting scene manifest")
+            manifest = identity
+            if scene is None or index is None:
+                raise ValueError(f"{label}: missing manifest index or scene_seed")
+        if scene is None or index is None:
+            continue
+        if indices.setdefault(scene, index) != index:
+            raise ValueError(f"{label}: scene_seed {scene} reused across episodes")
+        if index in scenes:
+            raise ValueError(f"{label}: duplicate episode index {index}")
+        scenes[index] = scene
+    receipt = (
+        _verify_manifest(label, manifest, scenes) if manifest is not None else None
+    )
+    return sources, len(scenes), receipt
+
+
 def score(rows):
-    dataset = tomllib.loads(Path(__file__).with_name("dataset.toml").read_text())
+    root = Path(__file__).parent
+    dataset = tomllib.loads((root / "dataset.toml").read_text())
+    catalog = {path.parent.name for path in root.glob("tasks/*/task.toml")}
     protocol = dataset["defaults"]["chamber"]["episode_space"]["groups"]
     expected = protocol["episodes_per_task"]
     groups = {name: defaultdict(list) for name in protocol["config_names"]}
-    seen, warnings = set(), []
-    assignments = {}
-    manifests = {}
-    sources = defaultdict(set)
-    scenes = defaultdict(set)
+    warnings = []
     for row in rows:
         task = row["task_id"]
-        # A failed or missing reset has no runtime config. Its planned difficulty
-        # is still part of the denominator, even when it was the only trial.
+        # Failed resets still count against the planned difficulty.
         names = set(_config_names(row))
         if not names:
             raise ValueError(f"{task}: missing config_name in episode or plan")
@@ -41,69 +119,59 @@ def score(rows):
         if config not in groups:
             warnings.append(f"Unknown config_name {config} for {task}")
             continue
-        groups[config][task].append(
-            row.get("status", "ok") == "ok" and bool(row.get("success"))
-        )
-        if row.get("status", "ok") == "ok":
-            plan = (row.get("native_scores") or {}).get("scene_plan") or {}
-            source = plan.get("source", "unknown")
-            sources[config].add(source)
-            if source == "manifest":
-                key = (task, config)
-                identity = (plan.get("sha256"), plan.get("count"))
-                if not identity[0] or manifests.setdefault(key, identity) != identity:
-                    raise ValueError(
-                        f"{task} ({config}): missing or conflicting scene manifest"
-                    )
-        info = row.get("reset_info") or {}
-        scene = row.get("scene_seed")
-        if scene is None:
-            scene = info.get("scene_seed")
-        if scene is not None:
-            key = (task, config, int(scene))
-            requested = row.get("requested_seed")
-            if requested is None:
-                requested = info.get("requested_seed", row.get("seed"))
-            # A retry of the same episode is distinct from two planned episodes
-            # silently using one scene. Failed trials still count as zero.
-            if row.get("status", "ok") == "ok" and requested is not None:
-                requested = int(requested)
-                scenes[task, config].add(int(scene))
-                if assignments.setdefault(key, requested) != requested:
-                    raise ValueError(
-                        f"{task} ({config}): scene_seed {scene} reused across episodes"
-                    )
-            if key in seen:
-                warnings.append(f"Duplicate scene_seed {scene} in {task} ({config})")
-            seen.add(key)
+        groups[config][task].append(row)
+
     result = {}
     for config, tasks in groups.items():
-        if tasks and len(tasks) != 50:
-            warnings.append(f"Partial {config} coverage: {len(tasks)}/50 tasks")
-        if tasks:
-            complete = sum(len(scenes[task, config]) == expected for task in tasks)
-            if complete != 50:
-                warnings.append(
-                    f"{config}: {complete}/50 tasks have {expected} distinct completed scenes"
+        sources, manifests, rates = set(), {}, []
+        complete = verified = 0
+        for task, trials in sorted(tasks.items()):
+            origins, count, receipt = _audit_task(task, config, trials, warnings)
+            sources.update(origins)
+            complete += count == expected
+            if receipt is not None:
+                manifests[task] = receipt
+                verified += (
+                    receipt["verified"]
+                    and origins == {"manifest"}
+                    and count == len(trials) == expected
                 )
-            if sources[config] != {"manifest"}:
-                warnings.append(f"{config}: raw or unknown seeds are diagnostic only")
-            else:
-                warnings.append(
-                    f"{config}: verify fixed manifest digests against expert-screened plans"
+            rates.append(
+                fmean(
+                    row.get("status", "ok") == "ok" and bool(row.get("success"))
+                    for row in trials
                 )
+            )
+        represented = {task.split("/")[-1] for task in tasks} & catalog
+        available = verified == len(tasks) == len(represented) == 50
+        if tasks and len(represented) != 50:
+            warnings.append(f"Partial {config} coverage: {len(represented)}/50 tasks")
+        if tasks and complete != 50:
+            warnings.append(
+                f"{config}: {complete}/50 tasks have {expected} distinct completed scenes"
+            )
+        if tasks and sources != {"manifest"}:
+            warnings.append(f"{config}: raw or unknown seeds are diagnostic only")
+        if manifests:
+            warnings.append(
+                f"{config}: {verified}/50 complete manifests verified against episodes; "
+                "compare digests with expert-screened plans"
+            )
         result[config] = {
             "difficulty": "Easy" if config == "demo_clean" else "Hard",
-            "scene_sources": sorted(sources[config]),
-            "scene_manifests": {
-                task: {"sha256": digest, "count": count}
-                for (task, name), (digest, count) in sorted(manifests.items())
-                if name == config
-            },
+            "scene_sources": sorted(sources),
+            "scene_manifests": manifests,
+            "official_score_available": available,
             "tasks": len(tasks),
-            "success_rate": fmean(fmean(v) for v in tasks.values()) if tasks else None,
+            "success_rate": fmean(rates) if rates else None,
         }
-    return {"by_config": result, "warnings": sorted(warnings)}
+    available = any(group["official_score_available"] for group in result.values())
+    return {
+        "official_score_available": available,
+        "status": "ok" if available else "diagnostic_only",
+        "by_config": result,
+        "warnings": sorted(warnings),
+    }
 
 
 if __name__ == "__main__":

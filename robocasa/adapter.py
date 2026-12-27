@@ -64,7 +64,8 @@ class KitchenWorld:
 
         # The constructor seeds the scene sampler and its nested generators.
         self.close()
-        self.env = create_env(**self.config, seed=int(seed))
+        trial_index = int(seed)
+        self.env = create_env(**self.config, seed=trial_index)
         # create_env hardcodes camera_depths=False. Kitchen builds its
         # observables on reset, with RGB and depth from one sim.render call.
         self.env.camera_depths = [True] * len(CAMERAS)
@@ -74,7 +75,8 @@ class KitchenWorld:
         self.steps = 0
         lang = self.env.get_ep_meta()["lang"]
         info = {
-            "seed": int(seed),
+            "seed": trial_index,
+            "trial_index": trial_index,
             "split": self.config["split"],
             "lang": lang,
             "layout_id": int(self.env.layout_id),

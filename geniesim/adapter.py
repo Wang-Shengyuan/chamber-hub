@@ -11,8 +11,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
+from runpy import run_path
 
 import numpy as np
+
+# Chamber loads adapters by filename, outside a Python package.
+native_progress = run_path(str(Path(__file__).with_name("score_fields.py")))[
+    "native_progress"
+]
 
 SIDES = ("left", "right")
 IMAGE_AUGMENTATIONS = ("camera_noise", "camera_occlusion", "camera_drop_frame")
@@ -77,11 +83,12 @@ def native_scores(result, dispatch_count, *, valid=None):
 
 def native_verdict(result, dispatch_count, *, valid=None):
     scores = native_scores(result, dispatch_count, valid=valid)
-    stages = scores["STEPS"]
-    if not stages and scores.get("valid") is not False:
+    stages = scores.get("STEPS", [])
+    valid_episode = scores.get("valid") is not False
+    e2e, progress = native_progress(scores.get("E2E") if valid_episode else 0, stages)
+    if not stages and valid_episode:
         raise ValueError("Missing native stage scores")
-    progress = math.fsum(s["score"] for s in stages) / len(stages) if stages else 0.0
-    success = bool(scores["E2E"]) and scores.get("valid") is not False
+    success = bool(e2e)
     return {
         "success": success,
         "raw_score": progress,

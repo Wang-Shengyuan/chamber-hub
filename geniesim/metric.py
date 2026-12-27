@@ -10,7 +10,13 @@ import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
+from runpy import run_path
 from statistics import fmean
+
+native_progress = run_path(str(Path(__file__).with_name("score_fields.py")))[
+    "native_progress"
+]
+NO_MONITOR = "no native PolicyDispatchBudget monitor"
 
 TRACKS = {
     "season_i": {"if": 10, "manip": 10, "spatial": 8, "robust": 50},
@@ -23,8 +29,8 @@ BUDGET_FIELDS = {
 }
 
 
-def average(values):
-    return {k: fmean(v[k] for v in values) for k in ("score", "e2e", "ader")}
+def average(values, fields):
+    return {k: fmean(v[k] for v in values) for k in fields}
 
 
 def _budget_preflight(rows, category):
@@ -38,14 +44,21 @@ def _budget_preflight(rows, category):
         track = task.split("_", 2)[1]
         if not any(track in group for group in TRACKS.values()):
             raise ValueError(f"Unknown track for {task}")
-        native = row.get("native_scores") or {}
-        if (
-            row.get("status") in ("error", "missing")
-            or row.get("valid") is False
-            or native.get("valid") is False
-        ):
+        if row.get("status") in ("error", "missing") or row.get("valid") is False:
             excluded += 1
             continue
+        native = row.get("native_scores", {})
+        if not isinstance(native, dict):
+            raise TypeError(f"{task}: expected a native_scores object")
+        if native.get("valid") is False:
+            excluded += 1
+            continue
+        success = row.get("success", False)
+        e2e = native.get("E2E", int(success) if type(success) is bool else success)
+        raw = row.get("raw_score")
+        e2e, ader = native_progress(
+            e2e, native.get("STEPS", []), 0 if raw is None else raw
+        )
         weighted = native.get(field)
         if category == "policy" and track == "dexmanip" and weighted is None:
             weighted = native.get("DEXHAND2_POLICY_BUDGET_WEIGHTED")
@@ -55,52 +68,53 @@ def _budget_preflight(rows, category):
             elif category == "agent":
                 reason = "missing Agent submission evidence"
             elif track not in TRACKS["season_ii"]:
-                reason = "no native PolicyDispatchBudget monitor"
+                reason = NO_MONITOR
             else:
                 reason = "missing native Policy budget evidence"
             unavailable[reason].add(task)
-            continue
-        accepted.append((row, task, track, native, weighted))
+        accepted.append((task, track, e2e, ader, weighted))
+    details = None
     if unavailable:
         details = "; ".join(
             f"{reason}: {', '.join(sorted(tasks)[:5])}"
             + (f" (+{len(tasks) - 5} more)" if len(tasks) > 5 else "")
             for reason, tasks in sorted(unavailable.items())
         )
-        raise ValueError(
-            f"Official {category} scoring requires a finite {field} in [0, 1]. {details}"
-        )
-    return accepted, excluded
+        if set(unavailable) != {NO_MONITOR}:
+            raise ValueError(
+                f"Official {category} scoring requires a finite {field} in [0, 1]. {details}"
+            )
+    return accepted, excluded, details
 
 
 def score(rows, category="policy"):
-    accepted, excluded = _budget_preflight(rows, category)
+    accepted, excluded, reason = _budget_preflight(rows, category)
+    fields = ("e2e", "ader") if reason else ("score", "e2e", "ader")
     groups = defaultdict(list)
     tasks = defaultdict(set)
-    for row, task, track, native, weighted in accepted:
-        e2e = float(native.get("E2E", row.get("success", False)))
-        steps = native.get("STEPS") or []
-        ader = (
-            fmean(s["score"] for s in steps)
-            if steps
-            else float(row.get("raw_score") or 0)
-        )
-        if not (0 <= e2e <= 1 and 0 <= ader <= 1):
-            raise ValueError(f"{task}: expected finite E2E and ADER in [0, 1]")
+    for task, track, e2e, ader, weighted in accepted:
         tasks[track].add(task)
-        groups[track].append(
-            {"score": 100 * weighted, "e2e": 100 * e2e, "ader": 100 * ader}
-        )
+        points = {"e2e": 100 * e2e, "ader": 100 * ader}
+        if reason is None:
+            points["score"] = 100 * weighted
+        groups[track].append(points)
     warnings = []
     if excluded:
         warnings.append(f"Excluded {excluded} missing, failed or invalid episodes.")
-    result = {"category": category, "excluded": excluded, "warnings": warnings}
+    result = {
+        "category": category,
+        "excluded": excluded,
+        "warnings": warnings,
+        "official_score_available": bool(accepted) and reason is None,
+    }
+    if reason:
+        result.update(status="diagnostic_only", reason=reason)
     for season, tracks in TRACKS.items():
         breakdown = {}
         for track, expected in tracks.items():
             if episodes := groups.get(track):
                 breakdown[track] = {
-                    **average(episodes),
+                    **average(episodes, fields),
                     "episodes": len(episodes),
                     "tasks": len(tasks[track]),
                     "expected": expected,
@@ -114,7 +128,7 @@ def score(rows, category="policy"):
                 f"Partial {season} coverage: {n}/{total} tasks. Means cover represented tracks and tasks only."
             )
         result[season] = {
-            **average(list(breakdown.values())),
+            **average(breakdown.values(), fields),
             "tasks": n,
             "expected": total,
             "by_track": breakdown,
@@ -133,6 +147,6 @@ if __name__ == "__main__":
             result = score(
                 (json.loads(line) for line in stream if line.strip()), args.category
             )
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         parser.error(str(exc))
     args.o.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
