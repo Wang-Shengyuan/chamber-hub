@@ -142,7 +142,93 @@ def _cameras(raw, base, generalization):
     return {"images": images, "depths": depths, "cameras_meta": metadata}
 
 
-class World:
+def _solve_arms(solver, arms, targets, base_pose, arm_base):
+    """Same measured-state EEF_ABS conversion as upstream CoRobot, before dispatch."""
+    from chamber.rollout.wire import InvalidActionError
+    from geniesim_benchmark.utils.eef_control import eef_poses_to_joints
+    from geniesim_benchmark.utils.hard_ik import IKConvergenceError
+
+    inverse = np.linalg.inv(_transform(base_pose[:3], base_pose[3:]))
+    poses = []
+    seed = []
+    for side in SIDES:
+        seed.extend(arms[side]["joint_positions"])
+        target = targets.get(side)
+        ee = (
+            target["position"] + target["quaternion"]
+            if target
+            else arms[side]["ee_pose"]
+        )
+        local = _pose(inverse @ _transform(ee[:3], ee[3:]))
+        poses.append([local[:3] + local[4:] + [local[3]]])  # SDK takes XYZW.
+    try:
+        result = eef_poses_to_joints(solver, *poses, seed, "base_link", arm_base)
+    except IKConvergenceError as exc:
+        raise InvalidActionError("EEF target did not converge") from exc
+    return dict(zip(SIDES, np.split(result[0], 2), strict=True))
+
+
+class ToolControl:
+    """Plan against the last exposure while paused. Submit exactly one native chunk."""
+
+    def tool_capabilities(self):
+        spec = self.action_space_info()
+        tools = ["move_eef", "wait_steps"]
+        if any(f["name"] == "chassis" for f in spec["fields"]):
+            tools.append("move_base")
+        if spec["robot_spec"]["arms"]["left"]["gripper"]["dof"] == 20:
+            tools.append("set_hand")
+        return tools
+
+    def execute_command(self, name, args, limit):
+        from chamber.rollout.harnesses.tool_motion import hand_targets
+
+        spec = self.action_space_info()
+        fields = spec["fields"]
+        start = np.array(self.tool_positions, dtype=float)
+        target = start.copy()
+        slices = {}
+        index = 0
+        for field in fields:
+            slices[field["name"]] = slice(index, index + field["size"])
+            index += field["size"]
+        if "chassis" in slices:
+            start[slices["chassis"]] = target[slices["chassis"]] = 0
+        arms = spec["robot_spec"]["arms"]
+        if name == "move_eef":
+            solver, arm_base = self._ik()
+            solved = _solve_arms(
+                solver, self.tool_arms, args["arms"], self.tool_base, arm_base
+            )
+            for side, goal in args["arms"].items():
+                target[slices[side + "_arm"]] = solved[side]
+                if "gripper" in goal:
+                    target[slices[side + "_gripper"]] = hand_targets(
+                        arms[side]["gripper"], goal
+                    )
+        elif name == "set_hand":
+            side = args["arm"]
+            target[slices[side + "_gripper"]] = hand_targets(
+                arms[side]["gripper"], args
+            ).clip(-np.pi, np.pi)
+        elif name == "move_base":
+            target[slices["chassis"]] = [args["dx"], args["dy"], args["dyaw"]]
+        # PiEnv chassis deltas are relative to the chunk head, not the previous tick.
+        n = min(
+            limit,
+            args.get(
+                "steps",
+                min(64, max(1, int(np.ceil(np.max(abs(target - start)) / 0.05)))),
+            ),
+        )
+        rows = np.linspace(start, target, n + 1)[1:]
+        result = self.step_chunk(rows)
+        # Retain finger targets under contact and arm targets during subsequent holds.
+        self.tool_positions = rows[result[-1]["applied_steps"] - 1].tolist()
+        yield result
+
+
+class World(ToolControl):
     fast_exit = True
 
     def __init__(self, config_name):
@@ -365,6 +451,9 @@ class World:
     def action_space_info(self):
         return self.spec
 
+    def _ik(self):
+        return self.bench.env.ikfk_solver, self.arm_base
+
     def _observe(self, raw):
         env = self.bench.env
         base = _transform(*self.api._get_link_world_pose("base_link"))
@@ -380,10 +469,13 @@ class World:
                 "gripper_position": grip[0] if len(grip) == 1 else grip,
                 "ee_pose": _pose(pose),
             }
+        self.tool_positions = [float(x) for f in self.fields for x in states[f["name"]]]
+        self.tool_arms, self.tool_base = arms, _pose(base)
+        self.arm_base = raw["arm_base_transform"]
         return dict(
             instruction=env.task.get_instruction()[0],
-            proprio=[float(x) for f in self.fields for x in states[f["name"]]],
-            robot_state={"frame": "world", "base_pose": _pose(base), "arms": arms},
+            proprio=self.tool_positions,
+            robot_state={"frame": "world", "base_pose": self.tool_base, "arms": arms},
             **_cameras(raw, base, env.get_camera_gen_config()),
         )
 

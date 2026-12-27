@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
-from adapter import native_scores
+from adapter import ToolControl, _transform, native_scores
 from wuji_physics import Cloth, Cube, Wok, verdict
 from wuji_render import Renderer, start_kit
 
@@ -88,7 +88,7 @@ def action_spec():
     }
 
 
-class WujiWorld:
+class WujiWorld(ToolControl):
     fast_exit = True
     app = None
 
@@ -107,6 +107,7 @@ class WujiWorld:
         return action_spec()
 
     def reset(self, seed, options=None):
+        self.solver = None
         self.resources.close()
         if self.app is None:
             self.app = start_kit()
@@ -123,6 +124,36 @@ class WujiWorld:
             self.resources = resources.pop_all()
             return result
 
+    def _ik(self):
+        if self.solver is None:
+            if self.engine is Cube:
+                from geniesim_benchmark.backends.mujoco.rubik.kinematics import (
+                    NativeIKFKSolver,
+                )
+
+                env = self.sim.env
+                self.solver = NativeIKFKSolver(
+                    env.model, env.data, env.arm_q, env.action_bounds[:14]
+                )
+            else:
+                from geniesim_benchmark.utils.ikfk_utils import get_shared_ikfk_solver
+                from geniesim_benchmark.utils.usd_ik import runtime_robot_usd_path
+
+                model = "G2_crsB_wuji"
+                path = (
+                    self.sim.m.robot_usda
+                    if self.engine is Cloth
+                    else runtime_robot_usd_path(model)
+                )
+                self.solver = get_shared_ikfk_solver(
+                    [], [], [], model, "hard", robot_usd_path=str(path)
+                )
+        if self.engine is Cube:
+            return self.solver, self.solver.base_transform()
+        base = _transform(self.tool_base[:3], self.tool_base[3:])
+        arm = _transform(self.arm_pose[:3], self.arm_pose[3:])
+        return self.solver, np.linalg.inv(base) @ arm
+
     def _observe(self):
         joints, snapshot = self.sim.snapshot()
         view = self.renderer.render(snapshot)
@@ -137,6 +168,9 @@ class WujiWorld:
                 "gripper_position": hand,
                 "ee_pose": poses[side],
             }
+        self.tool_positions = proprio
+        self.tool_arms, self.tool_base = arms, poses["base"]
+        self.arm_pose = poses.get("arm_base")
         return dict(
             instruction=self.sim.instruction,
             proprio=proprio,

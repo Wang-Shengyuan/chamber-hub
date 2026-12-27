@@ -146,7 +146,7 @@ def _apply(stage, scene, frame):
     else:
         cameras, bodies = _cloth(stage, frame)
     links = []
-    for name in ("base_link", "arm_l_end_link", "arm_r_end_link"):
+    for name in ("base_link", "arm_l_end_link", "arm_r_end_link", "arm_base_link"):
         binding = frame["bindings"]["frames"][name]
         links.append(bodies[binding["body_name"]] @ binding["body_from_frame"])
     return cameras, links
@@ -259,7 +259,10 @@ class Renderer:
                 )
             images[name] = np.ascontiguousarray(color[:, :, :3])
             depths[name] = np.where(np.isfinite(z) & (z > 0), z, 0).astype(np.float32)
-        robot = dict(zip(("base", "left", "right"), map(_pose, poses), strict=True))
+        names = ("base", "left", "right")
+        if frame["engine"] != "mujoco":
+            names += ("arm_base",)
+        robot = dict(zip(names, map(_pose, poses), strict=True))
         return {
             "images": images,
             "depths": depths,

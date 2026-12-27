@@ -325,10 +325,28 @@ class RoboDojoWorld:
     def step(self, action, render=True):
         return self.step_batch([action], render=render)[0]
 
+    def tool_capabilities(self):
+        return ["move_eef", "wait_steps"] if self.num_envs == 1 else []
+
+    def execute_command(self, name, args, limit):
+        from chamber.rollout.harnesses.tool_motion import dual_poses
+
+        state = self.observations[0]
+        if name == "wait_steps":
+            for _ in range(min(limit, args["steps"])):
+                yield self.step(state["proprio"], render=False)
+            return
+        control = {}
+        for side, pose, opening in dual_poses(
+            state["robot_state"]["arms"], args["arms"]
+        ):
+            control[side + "_ee_pose"] = pose
+            control[side + "_ee_joint_state"] = np.array([opening])
+        yield self._dispatch([control], [0], False)[0]
+
     def step_batch(self, actions, render=True):
         if len(actions) != self.num_envs:
             raise ValueError("expected one action per lane")
-        env = self.env
         active, controls = [], []
         for i, action in enumerate(actions):
             if action is None:
@@ -338,6 +356,10 @@ class RoboDojoWorld:
                 raise ValueError("Expected 14 finite joint and gripper targets")
             active.append(i)
             controls.append(dict(zip(KEYS, np.split(targets, [6, 7, 13]), strict=True)))
+        return self._dispatch(controls, active, render)
+
+    def _dispatch(self, controls, active, render):
+        env = self.env
         if active:
             env.take_action_batch(controls, env_idx_list=active)
         if env.unstable_envs.intersection(active):
@@ -349,7 +371,7 @@ class RoboDojoWorld:
         obs = (
             self._observe(render)
             if render or ended or self.num_envs == 1
-            else [{} for _ in actions]
+            else [{} for _ in range(self.num_envs)]
         )
         results = []
         for i in range(self.num_envs):

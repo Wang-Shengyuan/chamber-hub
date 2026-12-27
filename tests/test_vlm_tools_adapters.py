@@ -1,0 +1,478 @@
+"""Native call boundaries, camera conventions and dispatch accounting without simulators."""
+
+import importlib.util
+import runpy
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+from chamber.rollout.geometry import inspect_depth
+from chamber.rollout.wire import InvalidActionError
+
+ROOT = Path(__file__).resolve().parents[1]
+POSE = [0, 0, 0, 1, 0, 0, 0]
+GOAL = {
+    "position": [1.0, 2.0, 3.0],
+    "quaternion": [1.0, 0.0, 0.0, 0.0],
+    "gripper": 0.75,
+}
+DUAL = {"arms": {"left": GOAL, "right": dict(GOAL, gripper=0.25)}}
+
+
+def module(name):
+    return runpy.run_path(str(ROOT / name / "adapter.py"))
+
+
+def instance(name, cls):
+    return object.__new__(module(name)[cls])
+
+
+def execute(world, name, args, limit=100):
+    assert name in world.tool_capabilities()
+    return list(world.execute_command(name, args, limit))
+
+
+@pytest.mark.parametrize(
+    "name", ["libero", "robocasa", "robotwin", "robodojo", "ruabench", "geniesim"]
+)
+def test_native_calibration_roundtrip(name, tmp_path, monkeypatch):
+    m = module(name)
+    # Known GL camera at (1,2,3), identity orientation. Optical XYZ=(1,1,2).
+    rgb = np.zeros((4, 6, 3), np.uint8)
+    depth = np.full((4, 6), 2, np.float32)
+    k = np.array([[2, 0, 3], [0, 2, 2], [0, 0, 1]], float)
+    gl = np.eye(4)
+    gl[:3, 3] = [1, 2, 3]
+    optical = gl @ np.diag([1, -1, -1, 1])
+    point = np.array([2.0, 1.0, 1.0, 1.0])
+    pixel = k @ (np.linalg.inv(optical) @ point)[:3]
+    u, v = (pixel[:2] / pixel[2]).astype(int).tolist()
+    if name in ("libero", "robocasa"):
+        w = object.__new__(m["LiberoWorld" if name == "libero" else "KitchenWorld"])
+        w.flip = True
+        w._dirty = False
+        model = NS(
+            stat=NS(extent=1),
+            vis=NS(map=NS(znear=1, zfar=2)),
+            camera_name2id=lambda name: 0,
+            cam_fovy=[90],
+        )
+        data = NS(cam_xmat=[np.eye(3)], cam_xpos=[gl[:3, 3]])
+        w.sim_env = NS(sim=NS(model=model, data=data))
+        w.raw = {}
+        for camera in m["CAMERAS"].values():
+            w.raw[camera + "_image"] = rgb
+            w.raw[camera + "_depth"] = np.ones((4, 6, 1))
+        obs = w._camera_snapshot()
+    elif name == "robotwin":
+        w = object.__new__(m["RoboTwinWorld"])
+        w.images = w.cameras = None
+        w.root, w._obs_kwargs, w.include_depth = tmp_path, {}, True
+        camera = NS(get_picture=lambda key: np.stack([depth, depth, -depth], axis=-1))
+        rig = NS(
+            static_camera_name=["head"],
+            static_camera_list=[camera],
+            collect_wrist_camera=False,
+        )
+        frame = {
+            "rgb": rgb,
+            "intrinsic_cv": k,
+            "extrinsic_cv": np.linalg.inv(optical)[:3],
+        }
+        w.env = NS(cameras=rig, get_obs=lambda: {"observation": {"head": frame}})
+        obs = w.render_snapshot()
+        assert obs["cameras_meta"]["head"]["convention"] == "world_to_cam"
+    elif name == "robodojo":
+        origin = np.array([1, 0, 0])
+        gl[:3, 3] += origin
+        rig = NS(
+            camera_names=[["head"]],
+            get_camera_extrinsics=lambda i, lane: gl,
+            get_camera_intrinsics=lambda i, lane: k,
+        )
+        obs = m["_snapshot"]({"head": {"color": rgb, "depth": depth}}, rig, 0, origin)
+    elif name == "ruabench":
+        obs = m["_snapshot"](
+            {
+                "images": {"head": {"rgb": rgb[None], "depth": depth[None]}},
+                "calibration": {"head": ([1, 2, 3, 1, 0, 0, 0], 90)},
+            }
+        )
+    else:
+        monkeypatch.setitem(sys.modules, "cv2", NS())
+        monkeypatch.setitem(
+            sys.modules,
+            "geniesim_benchmark.utils.generalization_utils",
+            NS(apply_camera_image_augmentation=None),
+        )
+        base = np.eye(4)
+        base[0, 3] = 1
+        cal = {
+            "available": True,
+            "rgb_depth_aligned": True,
+            "fx": 2,
+            "fy": 2,
+            "cx": 3,
+            "cy": 2,
+            "distortion": [0],
+            "optical_to_frame": np.linalg.inv(base) @ optical,
+        }
+        obs = m["_cameras"](
+            {
+                "images": {"head": rgb},
+                "depth": {"head": depth},
+                "calibration": {"head": cal},
+            },
+            base,
+            None,
+        )
+    for camera in obs["depths"]:
+        reply = inspect_depth(obs, camera, u, v)
+        assert reply["valid"]
+        np.testing.assert_allclose(reply["world_xyz"], point[:3], atol=1e-6)
+
+
+@pytest.mark.parametrize("mobile", [False, True])
+def test_osc_feedback_bounds_hold_and_base(mobile):
+    w = (
+        instance("robocasa", "KitchenWorld")
+        if mobile
+        else instance("libero", "LiberoWorld")
+    )
+    controller = NS(
+        create_action_vector=lambda cmd: np.r_[
+            np.zeros(8), cmd["base"], cmd["base_mode"]
+        ]
+    )
+    w.sim_env = NS(robots=[NS(composite_controller=controller)])
+    w.env = NS(action_dim=12 if mobile else 7)
+    arm = {"ee_pose": POSE, "gripper_position": [0.04, -0.04]}
+    state = {"robot_state": {"arms": {"arm": arm}, "base_pose": [0, 0, 0, 1, 0, 0, 1]}}
+    w._observe = lambda render: state
+    rows = []
+
+    def step(row, render):
+        assert not render and np.max(abs(row)) <= 1
+        rows.append(row)
+        arm.update(ee_pose=[1, 0, 0, 1, 0, 0, 0], gripper_position=[0.01, -0.01])
+        return state, 0, False, False, {}
+
+    w.step = step
+    execute(w, "move_eef", {"arms": {"arm": dict(GOAL, position=[1, 0, 0])}})
+    assert len(rows) == 2 and rows[0][6] == 1
+    np.testing.assert_allclose(
+        rows[0][:3], [0, -1, 0] if mobile else [1, 0, 0], atol=1e-8
+    )
+    assert len(execute(w, "wait_steps", {"steps": 5}, 3)) == 3
+    np.testing.assert_allclose(rows[-1][:7], 0, atol=1e-8)
+    assert ("move_base" in w.tool_capabilities()) == mobile
+    if mobile:
+        execute(w, "move_base", {"dx": 0.1, "dy": 0, "dyaw": 0.1}, 1)
+        np.testing.assert_allclose(rows[-1][7:], [0, 0.4, 0, 0.4, 1], atol=1e-8)
+
+
+def dual_state():
+    arm = {"ee_pose": POSE, "gripper_position": 0.5, "joint_positions": [0] * 6}
+    return {"proprio": [0] * 14, "robot_state": {"arms": {"left": arm, "right": arm}}}
+
+
+def test_robotwin_planner_and_raw_hold(tmp_path):
+    w = instance("robotwin", "RoboTwinWorld")
+    calls = []
+    w.root, w.agent_session = tmp_path, True
+    w.env = NS(
+        take_action=lambda row, action_type: calls.append((action_type, row)),
+        check_success=lambda: False,
+        take_action_cnt=0,
+        step_lim=100,
+    )
+    w._state = dual_state
+    execute(w, "move_eef", DUAL)
+    execute(w, "wait_steps", {"steps": 2})
+    assert [k for k, _ in calls] == ["ee", "qpos", "qpos"]
+    np.testing.assert_allclose(
+        calls[0][1], [1, 2, 3, 1, 0, 0, 0, 0.25, 1, 2, 3, 1, 0, 0, 0, 0.75]
+    )
+    assert calls[1][1].shape == (14,)
+
+
+def test_dojo_batch_ee_keys_and_idle_partner():
+    w = instance("robodojo", "RoboDojoWorld")
+    calls = []
+    w.env = NS(
+        take_action_batch=lambda rows, env_idx_list: calls.append(
+            (rows[0], env_idx_list)
+        ),
+        unstable_envs=set(),
+        end_flag=[False],
+        take_action_cnt=[1],
+        step_lim=100,
+    )
+    w.num_envs = 1
+    w._observe = lambda render: [dual_state()]
+    w.observations = [dual_state()]
+    execute(w, "move_eef", {"arms": {"left": GOAL}})
+    row, lanes = calls[0]
+    assert lanes == [0] and set(row) == {
+        "left_ee_pose",
+        "right_ee_pose",
+        "left_ee_joint_state",
+        "right_ee_joint_state",
+    }
+    np.testing.assert_allclose(row["right_ee_pose"], POSE)
+    assert row["left_ee_joint_state"].tolist() == [0.25]
+    w.observations = [dual_state()]
+    execute(w, "wait_steps", {"steps": 2})
+    assert len(calls) == 3 and "left_arm_joint_state" in calls[-1][0]
+    w.num_envs = 2
+    assert not w.tool_capabilities()
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("dex", [False, True])
+def test_rua_modes_and_hand_targets(dual, dex):
+    w = instance("ruabench", "RUABenchWorld")
+    # The single FR3 hand puts the thumb last, the dual ARX5 puts it first.
+    names = ["index"] * 4 + ["middle"] * 4 + ["ring"] * 4 + ["pinky"] * 5
+    names = ["thumb"] * 5 + names if dual else names + ["thumb"] * 5
+    arm = NS(
+        name="panda",
+        gripper_max_width_m=None if dex else 0.08,
+        hand_joint_names=[f"right_{name}_{i}" for i, name in enumerate(names)]
+        if dex
+        else [],
+        arm_joint_names=range(7),
+    )
+    w.arms = dict.fromkeys(["right", "left"] if dual else ["panda"], arm)
+    w.dim = (29 if dex else 8) * len(w.arms)
+    w._limits()
+    w.tool_grips = {}
+    w.measured = {
+        key: {"joint_positions": [0] * 7, "gripper_position": [0] * (22 if dex else 1)}
+        for key in (["right", "left"] if dual else ["arm"])
+    }
+    sent = []
+    w._send = lambda payload, render: sent.append(payload)
+    side = "left" if dual else "arm"
+
+    def last():
+        return sent[-1]["arms"][side] if dual else sent[-1]
+
+    execute(w, "move_eef", DUAL if dual else {"arms": {"arm": GOAL}})
+    ee = sent[0]["arms"][side] if dual else sent[0]
+    assert ee["kind"] == "ee_abs" and ee["values"].shape == (1, 7)
+    assert ("set_hand" in w.tool_capabilities()) == dex
+    if dex:
+        assert "hand_positions_rad" not in ee
+        assert len(sent) == 2 and last()["kind"] == "hand_abs"
+        assert last()["values"].shape == (1, 22)
+        execute(w, "move_eef", DUAL if dual else {"arms": {"arm": GOAL}}, limit=1)
+        assert len(sent) == 3 and last()["kind"] == "ee_abs"
+        assert "hand_positions_rad" not in last()
+        for preset in ("open", "pinch", "power_grasp", "point"):
+            execute(w, "set_hand", {"arm": side, "preset": preset})
+            assert last()["kind"] == "hand_abs"
+            assert last()["values"].shape == (1, 22)
+            if preset in ("point", "pinch"):
+                selected = (
+                    {"thumb", "index"} if preset == "pinch" else set(names) - {"index"}
+                )
+                np.testing.assert_allclose(
+                    last()["values"][0], [n in selected for n in names]
+                )
+        execute(w, "set_hand", {"arm": side, "fingers": [0.3] * 22})
+        np.testing.assert_allclose(last()["values"], 0.3)
+    else:
+        np.testing.assert_allclose(last()["gripper_width_m"], 0.02)
+    execute(w, "wait_steps", {"steps": 2})
+    assert last()["kind"] == "joint_abs"
+    if dex:
+        np.testing.assert_allclose(last()["hand_positions_rad"], 0.3)
+    w.step(np.zeros(w.dim))
+    assert "kind" not in last() and "_chamber_tool" not in sent[-1]
+    assert w.action_space_info()["control_mode"] == "joint_abs"
+
+
+def test_rua_planner_discovery(tmp_path, monkeypatch):
+    options = module("ruabench")["_planner_options"]
+    monkeypatch.delenv("RUABENCH_PLANNER_PYTHON", raising=False)
+    monkeypatch.setenv("RUABENCH_ROOT", str(tmp_path))
+    assert options() == {}
+    python = tmp_path / ".venv-planner/bin/python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    assert options() == {"planner_python": str(python), "enable_planner": True}
+    monkeypatch.setenv("RUABENCH_PLANNER_PYTHON", "custom")
+    assert options()["planner_python"] == "custom"
+
+
+def test_rua_sdk_base_conversion_and_mode_restore(monkeypatch):
+    m = module("ruabench")
+
+    class Pose:
+        def __init__(self, position_m, orientation_wxyz):
+            self.position_m = position_m
+            self.orientation_wxyz = orientation_wxyz
+
+        def relative_to(self, base):
+            return Pose(self.position_m - base.position_m, self.orientation_wxyz)
+
+    monkeypatch.setitem(sys.modules, "ruabench.core.types", NS(Pose=Pose))
+    monkeypatch.setitem(
+        sys.modules, "omegaconf", NS(OmegaConf=NS(to_container=lambda x, resolve: x))
+    )
+    robot = NS(
+        description=lambda: {
+            "base_pose": {"position_m": [1, 0, 0], "orientation_wxyz": POSE[3:]}
+        }
+    )
+    slot = NS(world=NS(robots={"panda": robot}), actions=NS(ik=None))
+    env = NS(
+        slots=[slot],
+        action_mode="joint_abs",
+        _start_action_ik=lambda *a: "native",
+        config=NS(environment=NS(robot=NS(motion={}))),
+    )
+
+    def submit(owner, payload):
+        assert owner.action_mode == "ee_abs" and "kind" not in payload
+        assert slot.actions.ik == "native"
+        np.testing.assert_allclose(payload["values"][0, 0], [-1, 0, 0, 1, 0, 0, 0])
+
+    m["_tool_chunk"](
+        env, {"kind": "ee_abs", "values": np.array([[POSE]], float)}, submit
+    )
+    assert env.action_mode == "joint_abs"
+
+
+def load_genie(monkeypatch, name):
+    spec = importlib.util.spec_from_file_location(
+        name, ROOT / "geniesim" / (name + ".py")
+    )
+    m = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, m)
+    spec.loader.exec_module(m)
+    return m
+
+
+@pytest.mark.parametrize("engine", ["isaac", "mujoco", "libuipc", "newton"])
+def test_genie_native_ik_and_one_dispatch_per_tool(monkeypatch, engine):
+    adapter = load_genie(monkeypatch, "adapter")
+    load_genie(monkeypatch, "wuji_physics")
+    load_genie(monkeypatch, "wuji_render")
+    wuji = load_genie(monkeypatch, "wuji")
+    rows = []
+    solver = NS(base_transform=lambda: np.eye(4))
+
+    def convert(native, left, right, joints, frame, transform):
+        assert native is solver and frame == "base_link"
+        np.testing.assert_allclose(transform, np.eye(4))
+        np.testing.assert_allclose(left, [[0, 2, 3, 0, 0, 0, 1]])
+        assert len(joints) == 14
+        return np.full((1, 14), 0.2)
+
+    prefix = "geniesim_benchmark."
+    mock = NS(eef_poses_to_joints=convert)
+    monkeypatch.setitem(sys.modules, prefix + "utils.eef_control", mock)
+    monkeypatch.setitem(
+        sys.modules, prefix + "utils.hard_ik", NS(IKConvergenceError=RuntimeError)
+    )
+    if engine == "isaac":
+        w = object.__new__(adapter.World)
+        w.spec = wuji.action_spec()
+        w.spec["fields"].append({"name": "chassis", "size": 3})
+        w.spec["dim"] += 3
+        env = NS(
+            policy_dispatch_count=0,
+            set_policy_step_info=lambda **kw: None,
+            ikfk_solver=solver,
+        )
+        w.bench = NS(env=env)
+        w.arm_base = np.eye(4)
+        w._run = lambda fn, *args: fn(*args)
+
+        def step(row, render):
+            rows.append(row)
+            return {}, 0, False, False, {"success": False}
+
+        w._step = step
+
+        def dispatches():
+            return env.policy_dispatch_count
+    else:
+        w = object.__new__(wuji.WujiWorld)
+        w.engine = wuji.ENGINES[engine]
+        w.solver = None
+        w.dispatches = 0
+        w.sim = NS(
+            advance=rows.append,
+            done=False,
+            score=lambda: {"reward": 0, "success": False},
+            env=NS(model=None, data=None, arm_q=[], action_bounds=[]),
+            m=NS(robot_usda="cloth"),
+        )
+        w._observe = dict
+        monkeypatch.setitem(
+            sys.modules,
+            prefix + "backends.mujoco.rubik.kinematics",
+            NS(NativeIKFKSolver=lambda *args: solver),
+        )
+
+        def shared(*args, robot_usd_path):
+            assert robot_usd_path == ("cloth" if engine == "libuipc" else "wok")
+            return solver
+
+        monkeypatch.setitem(
+            sys.modules, prefix + "utils.ikfk_utils", NS(get_shared_ikfk_solver=shared)
+        )
+        monkeypatch.setitem(
+            sys.modules,
+            prefix + "utils.usd_ik",
+            NS(runtime_robot_usd_path=lambda model: "wok"),
+        )
+
+        def dispatches():
+            return w.dispatches
+
+    w.tool_base = w.arm_pose = [1, 0, 0, 1, 0, 0, 0]
+    w.tool_arms = {
+        key: {"joint_positions": [0] * 7, "ee_pose": POSE} for key in ["left", "right"]
+    }
+    w.tool_positions = [0] * w.action_space_info()["dim"]
+
+    def send(name, args, limit=100):
+        n = dispatches()
+        before = len(rows)
+        (result,) = execute(w, name, args, limit)
+        assert (
+            dispatches() == n + 1 and result[-1]["applied_steps"] == len(rows) - before
+        )
+
+    send("move_eef", DUAL)
+    assert len(rows) > 1
+    np.testing.assert_allclose(rows[-1][:7], 0.2)
+    send("set_hand", {"arm": "left", "preset": "pinch"})
+    for preset in ("power_grasp", "open", "point"):
+        send("set_hand", {"arm": "right", "preset": preset})
+    send("set_hand", {"arm": "left", "fingers": [0.7] * 20})
+    last = rows[-1].copy()
+    send("wait_steps", {"steps": 10}, 3)
+    for row in rows[-3:]:
+        np.testing.assert_allclose(row, last)
+    assert ("move_base" in w.tool_capabilities()) == (engine == "isaac")
+    if engine == "isaac":
+        send("move_base", {"dx": 0.3, "dy": 0, "dyaw": 0.2})
+        np.testing.assert_allclose(rows[-1][-3:], [0.3, 0, 0.2])
+        send("wait_steps", {"steps": 2})
+        np.testing.assert_allclose(rows[-1][-3:], 0)
+    before = dispatches()
+
+    def reject(*a):
+        raise RuntimeError("IK failed")
+
+    mock.eef_poses_to_joints = reject
+    with pytest.raises(InvalidActionError):
+        execute(w, "move_eef", DUAL)
+    assert dispatches() == before

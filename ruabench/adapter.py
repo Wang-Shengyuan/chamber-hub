@@ -83,6 +83,46 @@ def _runtime():
         env[var] = str(target)
 
 
+def _planner_options():
+    """Use the separate SDK planner interpreter when installed, including on FR3."""
+    path = os.getenv("RUABENCH_PLANNER_PYTHON")
+    if not path and (root := os.getenv("RUABENCH_ROOT")):
+        candidate = Path(root) / ".venv-planner/bin/python"
+        if candidate.is_file():
+            path = str(candidate)
+    return {"planner_python": path, "enable_planner": True} if path else {}
+
+
+def _tool_chunk(env, payload, submit):
+    """Translate only tool payloads, inside the SDK process that owns the robots."""
+    from omegaconf import OmegaConf
+    from ruabench.core.types import Pose
+
+    slot = env.slots[0]
+    robots = slot.world.robots
+    multiple = len(robots) > 1
+    commands = payload["arms"] if multiple else {next(iter(robots)): payload}
+    for name, body in commands.items():
+        if body.get("kind") != "ee_abs":
+            continue
+        robot = robots[name]
+        base = Pose(**robot.description()["base_pose"])
+        values = body["values"][0, 0]
+        local = Pose(values[:3], values[3:]).relative_to(base)
+        values[:] = [*local.position_m, *local.orientation_wxyz]
+        # Dual ArmActions already installs a lazy IK factory. Single-arm
+        # manual joint_abs skips it, so start the same SDK solver on demand.
+        if not multiple and slot.actions.ik is None:
+            config = OmegaConf.to_container(
+                env.config.environment.robot.motion, resolve=True
+            )
+            slot.ik = slot.actions.ik = env._start_action_ik(slot, name, config)
+    if multiple:
+        return submit(env, payload)
+    with patch.object(env, "action_mode", payload.pop("kind")):
+        return submit(env, payload)
+
+
 def _sensor_worker(*args, render, **kwargs):
     """Read the actual camera poses in the SDK process that owns the renderer."""
     from ruabench.core.types import Pose
@@ -91,6 +131,12 @@ def _sensor_worker(*args, render, **kwargs):
 
     cls = environment.RUABenchEnvironment
     observe = cls.observe
+    submit = cls._submit_chunk
+
+    def route(env, payload):
+        if isinstance(payload, dict) and payload.pop("_chamber_tool", False):
+            return _tool_chunk(env, payload, submit)
+        return submit(env, payload)
 
     def calibrated(env, **options):
         if render.value:
@@ -127,7 +173,10 @@ def _sensor_worker(*args, render, **kwargs):
             )
         return obs
 
-    with patch.object(cls, "observe", calibrated):
+    with (
+        patch.object(cls, "observe", calibrated),
+        patch.object(cls, "_submit_chunk", route),
+    ):
         return environment._environment_worker(*args, **kwargs)
 
 
@@ -166,8 +215,14 @@ class RUABenchWorld:
 
         self.output = tempfile.TemporaryDirectory(prefix="ruabench-")
         config = resolve_episode(
-            task_id, difficulty=PRESETS[mode], output=self.output.name, depth=True
+            task_id,
+            difficulty=PRESETS[mode],
+            output=self.output.name,
+            depth=True,
+            **_planner_options(),
         )
+        motion = config.environment.robot.motion
+        self.has_planner = bool(motion.python and motion.device)
         arms = config.environment.robot.arms
         self.arms = arms
         if set(arms) == {"right", "left"}:
@@ -276,6 +331,7 @@ class RUABenchWorld:
         self.low, self.high = np.asarray(bounds).T
 
     def reset(self, seed=0, options=None):
+        self.tool_grips = {}
         obs, self.info = self.env.reset(seeds=[int(seed)])
         self._limits(self.env.action_spec)
         self.steps = 0
@@ -305,6 +361,7 @@ class RUABenchWorld:
                 "ee_pose": state["ee_world"],
             }
         instruction = obs["instruction"][0]
+        self.measured = arms
         return dict(
             **(self.snapshot or {}),
             robot_state={"frame": "world", "arms": arms},
@@ -343,6 +400,81 @@ class RUABenchWorld:
         payload = (
             {"arms": commands} if len(commands) > 1 else next(iter(commands.values()))
         )
+        return self._send(payload, render)
+
+    def tool_capabilities(self):
+        tools = ["wait_steps"]
+        if getattr(self, "has_planner", True):
+            tools.append("move_eef")
+        if all(arm.gripper_max_width_m is None for arm in self.arms.values()):
+            tools.append("set_hand")
+        return tools
+
+    def execute_command(self, name, args, limit):
+        from chamber.rollout.harnesses.tool_motion import hand_targets
+
+        spec = self.action_space_info()
+        commands = {}
+        hands = {}
+        for side in self.arms:
+            public = side if len(self.arms) > 1 else "arm"
+            grip = spec["robot_spec"]["arms"][public]["gripper"]
+            state = self.measured[public]
+            goal = args.get("arms", {}).get(public)
+            if name == "set_hand" and public == args["arm"]:
+                values = hand_targets(grip, args, self.arms[side].hand_joint_names)
+                kind = "hand_abs"
+            elif goal:
+                values = goal["position"] + goal["quaternion"]
+                kind = "ee_abs"
+            elif name == "wait_steps":
+                key = f"{public}_arm" if len(self.arms) > 1 else "arm"
+                field = next(f for f in spec["fields"] if f["name"] == key)
+                values = np.clip(state["joint_positions"], field["low"], field["high"])
+                kind = "joint_abs"
+            else:
+                continue
+            if kind == "ee_abs" and "dof" in grip:
+                # SDK resolve_action locks the measured hand during EE control.
+                # Submit requested finger changes in the next control interval.
+                commands[side] = {"kind": kind, "values": np.asarray([values], float)}
+                if "gripper" not in goal or limit <= 1:
+                    continue
+                values = hand_targets(grip, goal)
+                kind = "hand_abs"
+            if kind == "hand_abs" or (goal and "gripper" in goal):
+                targets = values if kind == "hand_abs" else hand_targets(grip, goal)
+                self.tool_grips[public] = np.atleast_1d(targets)
+            fingers = self.tool_grips.get(public, state["gripper_position"])
+            if "dof" in grip:
+                key = f"{public}_gripper" if len(self.arms) > 1 else "gripper"
+                field = next(f for f in spec["fields"] if f["name"] == key)
+                fingers = np.clip(fingers, field["low"], field["high"])
+                if kind == "hand_abs":
+                    values = fingers
+                field_name = "hand_positions_rad"
+            else:
+                fingers = np.clip(fingers, 0, grip["open"])
+                field_name = "gripper_width_m"
+            body = {"kind": kind, "values": np.asarray([values], dtype=float)}
+            if kind != "hand_abs":
+                body[field_name] = np.asarray([fingers])
+            if side in commands:
+                hands[side] = body
+            else:
+                commands[side] = body
+        payload = (
+            {"arms": commands} if len(self.arms) > 1 else next(iter(commands.values()))
+        )
+        for _ in range(min(limit, args.get("steps", 1))):
+            yield self._send(dict(payload, _chamber_tool=True), False)
+        if hands:
+            payload = (
+                {"arms": hands} if len(self.arms) > 1 else next(iter(hands.values()))
+            )
+            yield self._send(dict(payload, _chamber_tool=True), False)
+
+    def _send(self, payload, render):
         self.capture.value = render
         try:
             obs, reward, done, timeout, self.info = self.env.step(payload)

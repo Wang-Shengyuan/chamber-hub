@@ -404,6 +404,25 @@ class RoboTwinWorld:
         qpos = np.asarray(action, dtype=float)
         if qpos.shape != (14,) or not np.isfinite(qpos).all():
             raise ValueError("Expected 14 finite joint and gripper targets")
+        return self._take(qpos, "qpos", render)
+
+    def tool_capabilities(self):
+        return ["move_eef", "wait_steps"]
+
+    def execute_command(self, name, args, limit):
+        from chamber.rollout.harnesses.tool_motion import dual_poses
+
+        state = self._state()
+        if name == "wait_steps":
+            for _ in range(min(limit, args["steps"])):
+                yield self.step(state["proprio"], render=False)
+            return
+        row = []
+        for _, pose, opening in dual_poses(state["robot_state"]["arms"], args["arms"]):
+            row.extend([*pose, opening])
+        yield self._take(np.asarray(row), "ee", False)
+
+    def _take(self, qpos, action_type, render):
         with _assets(self.root):
             # take_action otherwise short-circuits the interpolation and latches
             # eval_success. Keep the real predicate for the trusted grader.
@@ -411,11 +430,11 @@ class RoboTwinWorld:
                 predicate = self.env.check_success
                 self.env.check_success = lambda: False
                 try:
-                    self.env.take_action(qpos, action_type="qpos")
+                    self.env.take_action(qpos, action_type=action_type)
                 finally:
                     self.env.check_success = predicate
             else:
-                self.env.take_action(qpos, action_type="qpos")
+                self.env.take_action(qpos, action_type=action_type)
             self.images = None
             obs = self._observe() if render else self._state()
             result = self.grade()

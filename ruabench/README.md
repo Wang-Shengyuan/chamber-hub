@@ -4,7 +4,12 @@
 provides 65 tasks in 73 registered configurations. All 73 are included.
 The eight FR3 variants share their source tasks with other robots.
 The adapter uses live Isaac simulation and the official manual joint-control API.
-No policy weights, demonstrations or planner environment are needed.
+Raw joint control needs no policy weights, demonstrations or planner environment.
+For `-a vlm-tools`, install the pinned SDK's cuRobo planner with
+`bash scripts/install.sh planner` in the RUABench checkout, or build the image
+with `--build-arg WITH_PLANNER=1`. The adapter detects
+`$RUABENCH_ROOT/.venv-planner/bin/python`. Set `RUABENCH_PLANNER_PYTHON` for a
+different planner interpreter. The SDK starts IK on the first EE command.
 
 ## Setup
 

@@ -11,6 +11,8 @@ WORKDIR /opt/RUABench
 RUN git init && git remote add origin https://github.com/RLinf/RUABench.git && \
     git fetch --depth 1 origin "$REV" && git checkout --detach FETCH_HEAD && \
     bash scripts/install.sh isaac
+ARG WITH_PLANNER=0
+RUN if [ "$WITH_PLANNER" = 1 ]; then bash scripts/install.sh planner; fi
 ENV PATH=/opt/RUABench/.venv-isaac/bin:${PATH}
 COPY --from=assets / /opt/assets/
 RUN test -s /opt/assets/ASSET_VERSION.json && python -m ruabench list

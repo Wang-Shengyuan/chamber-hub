@@ -119,6 +119,7 @@ class LiberoWorld:
         self._steps = 0
 
     def reset(self, seed=0, options=None):
+        self.tool_closure = None
         options = options or {}
         lo, hi = _init_range(options.get("allowed_init_range"), self.allowed_init_range)
         index = options.get("init_state_idx", seed % len(self.states))
@@ -231,6 +232,14 @@ class LiberoWorld:
             truncated,
             dict(info, success=success),
         )
+
+    def tool_capabilities(self):
+        return ["move_eef", "wait_steps"]
+
+    def execute_command(self, name, args, limit):
+        from chamber.rollout.harnesses.tool_motion import osc_steps
+
+        return osc_steps(self, name, args, limit)
 
     def hold_action(self) -> list[float]:
         """Zero pose delta with the gripper open. Override for other controllers."""

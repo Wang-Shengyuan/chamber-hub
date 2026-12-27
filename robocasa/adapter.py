@@ -56,6 +56,7 @@ class KitchenWorld:
         self.env = None
 
     def reset(self, seed=0, options=None):
+        self.tool_closure = None
         from robocasa.utils.env_utils import create_env
 
         # The constructor seeds the scene sampler and its nested generators.
@@ -174,6 +175,16 @@ class KitchenWorld:
             False,
             dict(info, success=success),
         )
+
+    def tool_capabilities(self):
+        return (
+            ["move_eef", "wait_steps", "move_base"] if self.env.action_dim == 12 else []
+        )
+
+    def execute_command(self, name, args, limit):
+        from chamber.rollout.harnesses.tool_motion import osc_steps
+
+        return osc_steps(self, name, args, limit)
 
     def grade(self):
         success = bool(self.env._check_success())
