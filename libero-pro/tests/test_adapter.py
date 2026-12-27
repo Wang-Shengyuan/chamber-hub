@@ -144,3 +144,21 @@ def test_controller_layout():
     ctrl = controller(NS(state=lambda: state))
     np.testing.assert_array_equal(ctrl._row(), [0] * 6 + [-1])
     np.testing.assert_allclose(ctrl.scale, [0.05] * 3 + [0.5] * 3 + [1])
+
+
+def test_archived_reset_does_not_depend_on_global_rng_history(monkeypatch):
+    draws = []
+    world = adapter.LiberoProWorld.__new__(adapter.LiberoProWorld)
+    world.states, world.occlusion, world.case = [0, 1], False, None
+    world.env = NS(
+        # Stand-in for LIBERO sampling fixture poses during reset.
+        reset=lambda: draws.append(np.random.random(3)),
+        set_init_state=lambda state: None,
+        step=lambda action: ({}, 0, False, {}),
+    )
+    world.meta = {}
+    monkeypatch.setattr(world, "_observe", lambda *a, **k: {}, raising=False)
+    world.reset(1)
+    np.random.random(17)
+    world.reset(1)
+    np.testing.assert_array_equal(*draws)

@@ -243,6 +243,8 @@ class LiberoProWorld:
             if self.env is None:
                 self.env = self._create()
             initial = self.states[seed % len(self.states)]
+            # Fixture poses come from the global RNG and are not part of the saved state.
+            np.random.seed(0)
         self.env.reset()
         if self.occlusion:
             cfg = self.case.spec.perturbation_config["object_placement"]

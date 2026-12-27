@@ -198,3 +198,15 @@ def test_hold_requires_every_hold_tick_to_succeed(make):
     world.env.check_success = lambda: next(ticks)
     verdict = world.grade()
     assert not verdict["success"] and verdict["steps"] == 3
+
+
+def test_reset_does_not_depend_on_global_rng_history(make):
+    world = make()
+    draws = []
+    reset = world.env.reset
+    # Stand-in for LIBERO sampling fixture poses during reset.
+    world.env.reset = lambda: (reset(), draws.append(np.random.random(3)))
+    world.reset(2)
+    np.random.random(17)
+    world.reset(2)
+    np.testing.assert_array_equal(*draws)

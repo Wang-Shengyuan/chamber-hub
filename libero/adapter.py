@@ -124,6 +124,9 @@ class LiberoWorld:
         index = options.get("init_state_idx", seed % len(self.states))
         if type(index) is not int or not lo <= index <= hi:
             raise ValueError(f"init_state_idx must be an integer in [{lo}, {hi}]")
+        # LIBERO samples fixture poses from the global NumPy RNG and stores them in the
+        # model, which set_init_state() does not restore.
+        np.random.seed(0)
         self.env.reset()
         self.env.set_init_state(self.states[index])
         self.sim_env = getattr(self.env, "env", self.env)
