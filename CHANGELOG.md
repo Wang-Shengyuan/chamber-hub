@@ -3,6 +3,31 @@
 All notable changes to **Chamber Hub** are documented here and published on
 [GitHub Releases](https://github.com/tsinghua-fib-lab/chamber-hub/releases).
 
+## [v0.1.5](https://github.com/tsinghua-fib-lab/chamber-hub/releases/tag/v0.1.5) — 2026-12-27
+
+### Highlights
+- **Official Protocol Alignment Across All 6 Core Benchmarks (#5, #7, #8, #9, #10, #11, #12, #13)**:
+  - **RoboCasa 1.0.1**: Upgraded all 370 tasks to official RoboCasa 1.0.1 (`8471065f`) with build-time `check_prepare_coffee.py`, explicit `official_fields = { split = "pretrain" }`, `state_field = "trial_index"`, `allow_diagnostic_out_of_range = true`, and strict conflict-before-split metric validation.
+  - **RoboDojo**: Aligned official scoring (`score = 100` on success, order-independent layout/seed/group indexing, bijective `layout` ↔ `layout_index` handling for skipped layouts), exposed detailed public instructions, and pruned invalid layouts to the official 2,100-episode evaluation set.
+  - **RoboTwin 2.0**: Restored native interpolation success latching, exposed public A/B targets and 0.12 m TCP offset, added expert-screened scene manifest generation with recomputed ordered SHA-256 digest verification, and enforced strict Easy/Hard separation.
+  - **GenieSim / RoboColiseum**: Aligned native stage horizons across all 136 tasks (including 45 configs > 1,200 steps), fixed full-trajectory-then-slice truncation, camera-perturbation depth suppression, paper-exact episode weighting, mid-command `stop_on_success`, warm-reset eval-tree cancellation & RNG restoration, explicit `layout_index` + `wrap_seed = true`, static `score_fields.py` imports tracked by Chamber content locks, and clean Season I/G1 `diagnostic_only` vs Season II missing-budget enforcement.
+  - **RUA-Bench**: Enabled planner by default (`WITH_PLANNER=1`) with upfront availability checks, clean SDK environment wrapping (removing private monkeypatching), actual SDK physics step accounting, single terminal `finish()`, frozen blind evaluation, and recoverable pre-motion IK rejection.
+  - **LIBERO & LIBERO-PRO**: Restored global RNG state cleanly on normal and exceptional exits, enforced strict `[0, 50)` unique `init_state_idx` verification, and enabled `wrap_seed = true` for wrapped diagnostic seeds.
+- **CI & Cross-Repo Contract Verification (#5, #6, #12)**:
+  - Enabled `push: main` + `pull_request` CI with SHA-pinned actions and added `tests/test_worker_env_contracts.py` validating `WorkerSpec.from_task` and secret isolation across all 18 datasets (2,438 unique tasks).
+
+### Refresh Local Tasks
+```bash
+chamber datasets pull libero@1.0 --force
+chamber datasets pull robotwin@2.0 --force
+chamber datasets pull robocasa@1.0.1 --force
+chamber datasets pull robodojo@1.0 --force
+chamber datasets pull ruabench@1.0 --force
+chamber datasets pull geniesim@4.0 --force
+```
+
+---
+
 ## [v0.1.4](https://github.com/tsinghua-fib-lab/chamber-hub/releases/tag/v0.1.4) — 2026-12-27
 
 ### Highlights
