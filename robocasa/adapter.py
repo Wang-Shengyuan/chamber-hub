@@ -117,6 +117,7 @@ class KitchenWorld:
             metadata[name] = {
                 "width": w,
                 "height": h,
+                # Match robosuite.camera_utils.get_camera_intrinsic_matrix.
                 "intrinsics": [[f, 0, w / 2], [0, f, h / 2], [0, 0, 1]],
                 "extrinsics": pose.tolist(),
                 "convention": "cam_to_world",

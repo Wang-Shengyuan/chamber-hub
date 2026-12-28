@@ -138,32 +138,47 @@ def _lazy_robot(robot):
 
 
 @contextmanager
-def _ee_plan_guard(env):
-    """Use RoboTwin's per-arm joint hold for empty EE paths and TOPPRA failures."""
+def _ee_plan_guard(env, requested=("left", "right")):
+    """Report each native plan without exposing planner logs or scene details."""
+    planning = {}
 
-    def plan_or_hold(plan, *args, **kwargs):
+    def plan_or_hold(side, plan, *args, **kwargs):
+        feedback = planning[side] = {"requested": side in requested}
         try:
             result = plan(*args, **kwargs)
         except RuntimeError as exc:
             # MPlib 0.2.1 raises this when TOPPRA cannot time the path.
             if str(exc) != "Fail to parameterize path":
                 raise
+            feedback["status"] = "toppra_failed"
             return {"status": "Fail"}
+        status = result["status"]
+        if status != "Success":
+            if status.startswith("IK"):
+                feedback["status"] = "ik_failed"
+            elif status.startswith("RRT"):
+                feedback["status"] = "rrt_failed"
+            else:
+                feedback["status"] = "planning_failed"
+            return result
         # Unlike qpos, EE interpolation divides by both successful path lengths
         # even when one arm is already at its target.
-        if result["status"] == "Success" and result["position"].shape[0] == 0:
+        if side not in requested or result["position"].shape[0] == 0:
+            feedback["status"] = "held" if side not in requested else "empty_path"
             return dict(result, status="Fail")
+        feedback["status"] = "success"
         return result
 
     robot = getattr(env, "robot", None)
     with ExitStack() as scope:
-        for name in ("left_plan_path", "right_plan_path"):
+        for side in ("left", "right"):
+            name = f"{side}_plan_path"
             plan = getattr(robot, name, None)
             if plan is not None:
                 scope.enter_context(
-                    patch.object(robot, name, partial(plan_or_hold, plan))
+                    patch.object(robot, name, partial(plan_or_hold, side, plan))
                 )
-        yield
+        yield planning
 
 
 @contextmanager
@@ -478,10 +493,19 @@ class RoboTwinWorld:
         joints, arms = [], {}
         for side in ("left", "right"):
             q = getattr(robot, f"get_{side}_arm_real_jointState")()
+            # RoboTwin appends the commanded opening even in "real" jointState.
+            # Keep the native 14-D proprio contract and read both slides directly.
+            entity = getattr(robot, f"{side}_entity")
+            active = entity.get_active_joints()
+            positions = entity.get_qpos()
+            fingers = getattr(robot, f"{side}_gripper")
             joints.extend(q)
             arms[side] = {
                 "joint_positions": q[:-1],
-                "gripper_position": q[-1],
+                "gripper_position": [
+                    float(positions[active.index(joint)]) for joint, _, _ in fingers
+                ],
+                "gripper_command": float(q[-1]),
                 "ee_pose": getattr(robot, f"get_{side}_ee_pose")(),
             }
         return {
@@ -556,28 +580,55 @@ class RoboTwinWorld:
     def execute_command(self, name, args, limit):
         from chamber.rollout.harnesses.tool_motion import dual_poses
 
-        state = self._state()
         if name == "wait_steps":
+            # jointState reads drive targets. Failed plans leave these untouched,
+            # while grippers can still advance independently during a failed move.
+            robot = getattr(self.env, "robot", None)
+            hold = (
+                robot.get_left_arm_jointState() + robot.get_right_arm_jointState()
+                if robot is not None
+                else self._state()["proprio"]
+            )
             for _ in range(min(limit, args["steps"])):
-                yield self.step(state["proprio"], render=False)
+                yield self.step(hold, render=False)
             return
+        # dual_poses uses the opening for omitted grippers, never finger qpos.
+        arms = {
+            side: dict(
+                arm,
+                gripper_position=arm.get("gripper_command", arm["gripper_position"]),
+            )
+            for side, arm in self._state()["robot_state"]["arms"].items()
+        }
         row = []
-        for _, pose, opening in dual_poses(state["robot_state"]["arms"], args["arms"]):
+        for _, pose, opening in dual_poses(arms, args["arms"]):
             row.extend([*pose, opening])
-        yield self._take(np.asarray(row), "ee", False)
+        yield self._take(np.asarray(row), "ee", False, requested=args["arms"])
 
-    def _take(self, qpos, action_type, render):
+    def _take(self, qpos, action_type, render, *, requested=None):
         with _assets(self.root):
             # Native interpolation latches eval_success. The harness controls
             # which parts of the transition are visible to a blind policy.
-            with _ee_plan_guard(self.env) if action_type == "ee" else nullcontext():
+            guard = (
+                _ee_plan_guard(self.env, requested)
+                if action_type == "ee"
+                else nullcontext()
+            )
+            with guard as planning:
                 self.env.take_action(qpos, action_type=action_type)
             self.images = None
             obs = self._observe() if render else self._state()
             result = self.grade()
         success = result["success"]
         timeout = not success and result["steps"] >= self.env.step_lim
-        return obs, result["reward"], success, timeout, {"success": success}
+        info = {"success": success}
+        if planning:
+            info["receipt"] = {"planning": planning}
+            if any(
+                p["requested"] and p["status"] == "ik_failed" for p in planning.values()
+            ):
+                info["ik_rejected"] = True
+        return obs, result["reward"], success, timeout, info
 
     def grade(self):
         success = bool(
@@ -611,7 +662,7 @@ class RoboTwinWorld:
                         "mode": "absolute",
                         "low": 0.0,
                         "high": 1.0,
-                        "description": "Opening (0 closed, 1 open)",
+                        "description": "Commanded opening (0 closed, 1 open)",
                     },
                 ]
             )
@@ -634,6 +685,9 @@ class RoboTwinWorld:
                         "tcp_description": (
                             f"The grasp center is {_TCP_OFFSET_M} m along the EE's "
                             "local +X axis from the reported and commanded EE pose."
+                            " gripper_position gives the two measured finger slide "
+                            "positions in metres. gripper_command is the commanded "
+                            "opening (0 closed, 1 open)."
                         ),
                     }
                     for side in ("left", "right")

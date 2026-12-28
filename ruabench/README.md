@@ -9,12 +9,36 @@ The default image installs the pinned SDK's cuRobo planner for `-a vlm-tools`.
 Use `--build-arg WITH_PLANNER=0` only for joint control. The adapter detects
 `$RUABENCH_ROOT/.venv-planner/bin/python`. Set `RUABENCH_PLANNER_PYTHON` for a
 different planner interpreter. Tool discovery verifies the cuRobo import before
-the first model turn. An IK rejection with zero executed actions and zero elapsed
-simulation time raises an invalid-action error. If simulation time or the action
-count advanced, the adapter returns a fresh observation with `ik_rejected = true`
-and skips any queued hand command. Missing, nonfinite or negative elapsed time
-on rejection remains fatal. Terminal observations and scores stay fixed until
-reset, including when online physics finished during inference.
+the first model turn.
+
+### Tool motion
+
+Both `ee_pose` and `move_eef` use the native tool link in world XYZ/WXYZ.
+For a desired grasp point, subtract the **target** rotation applied to
+`tcp_offset` exactly once to get the commanded link position.
+
+- Panda uses `panda_hand` with local +Z 103.345 mm, the estimated midpoint
+  of the inner collision pads (94.565–112.125 mm in the release USD).
+- ARX5 uses `link6` with local +X 145 mm. The flip-parcel task's +90° Y
+  rotation maps its grasp +Z to link +X. Command the link orientation.
+- Sharpa uses the ARX5 wrist (`link6`, palm `left_hand_C_MC` or
+  `right_hand_C_MC`) or FR3 palm (`right_hand_C_MC`). Fingertip contact
+  depends on the finger joints. Neither Sharpa nor the harvest shears
+  inherit a parallel-gripper offset.
+
+A move solves IK once, then tracks the accepted joint targets at 20 Hz until
+all requested links are within 3 mm and 0.02 rad, joint error stalls for five
+ticks, the episode ends, or 60 ticks or the remaining budget are spent.
+`wait_steps` retains the arm and finger targets. Sharpa IK locks measured
+fingers for its first tick. A requested hand change starts on the next tick
+if budget permits. Step info reports arm errors and hand application separately.
+
+Offline IK is checked before activation. An infeasible request returns
+`ik_rejected = true` with zero executed actions and skips the queued hand
+command. Online physics may advance while planning. The adapter preserves
+the SDK's actual counts and elapsed time on rejection. Unknown elapsed time
+is fatal. Terminal observations and scores stay fixed until reset, including
+when online physics finished during inference.
 
 ## Setup
 
@@ -53,13 +77,63 @@ processes and may compile shaders for several minutes. A cold start of task
 whole reset and the first camera frame, respectively. The dataset sets
 `episode_timeout_s = 1800` for slow scenes and multi-turn rollouts.
 Local workers isolate Kit, compiler, texture and buffer files under
-`CHAMBER_WORKER_SCRATCH`. Set `RUABENCH_SEED_CACHE_ROOT` to a directory
-containing `physics/` and `renderer/`, or their per-scene `kit-<scene>/` parent.
+`CHAMBER_WORKER_SCRATCH`.
 An optional `RUABENCH_OVERLAY` defaults to the checkout's sibling `overlay/`.
 The 16 GiB request is a scheduling estimate. For a container build, use
 `docker build --build-context assets="$RUABENCH_USD_ASSETS" -t chamber-ruabench:0.2.0 .`.
 The [asset revision](https://huggingface.co/datasets/RLinf/RUABench/tree/f4e09489ec7f995d6ed0eed497cd2369a61e51de/asset)
 used here contains 9,342 files. Respect the bundled third-party asset licenses.
+
+### Pre-warm the Kit cache
+
+Use a separate snapshot for each GPU model, driver, Kit build and asset
+revision. From this dataset directory, with the setup above, run one isolated
+reset on an idle GPU. Use a writable cache path without whitespace and the
+same physical GPU index as in the setup. Keep the directory after shutdown.
+
+```sh
+export CHAMBER_GPU_INDEX="$CUDA_VISIBLE_DEVICES"
+seed_parent="${XDG_CACHE_HOME:-$HOME/.cache}/chamber/ruabench"
+mkdir -p "$seed_parent"
+seed=$(mktemp -d "$seed_parent/kit.XXXXXXXX")
+RUABENCH_KIT_CACHE="$seed" "$WORLD_PYTHON" -c '
+from adapter import make_world
+world = make_world("C-TR-01")
+try:
+    world.reset(0)
+finally:
+    world.close()
+'
+```
+
+After a successful reset and clean shutdown, freeze the snapshot. To reuse
+an existing complete snapshot, set `seed` to its absolute path instead.
+
+```sh
+test -d "$seed/physics" && test -d "$seed/renderer" || exit 1
+chmod -R a-w "$seed"
+unset RUABENCH_KIT_CACHE
+export RUABENCH_SEED_CACHE_ROOT="$seed"
+printf 'Kit seed: %s\n' "$RUABENCH_SEED_CACHE_ROOT"
+```
+
+Keep that path on persistent storage. For faster local reads, copy the two
+role directories into a fresh RAM-backed directory and point
+`RUABENCH_SEED_CACHE_ROOT` there. Mount the seed read-only inside containers.
+Each Chamber worker copies the roles into its own writable scratch `kit/`.
+An empty `RUABENCH_KIT_CACHE` acts like an unset variable. A nonempty value
+bypasses seeding and must be private to one worker. For scene-specific seeds,
+put both roles under `$RUABENCH_SEED_CACHE_ROOT/kit-pick-parcel-single/` for
+`ruabench-pick-parcel-single-w1`. This directory takes priority over the
+generic roles at the root.
+
+Offline C-TR-01 resets check for the Panda gripper in the wrist view. More
+than 10% of the bottom quarter must have valid depth below 10 cm. If the
+robot is missing, the adapter requests up to three fresh renders at the same
+simulation time, then raises a reset error. No policy step is charged. If a
+cold bootstrap fails this check, close the worker and repeat the reset with
+the same writable cache before freezing it. Other tasks and online modes
+skip this view-specific check.
 
 ## Observations, actions and scoring
 

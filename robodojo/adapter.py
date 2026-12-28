@@ -294,6 +294,17 @@ def _snapshot(vision, rig, lane, origin):
     return {"images": images, "depths": depths, "cameras_meta": metadata}
 
 
+def _at_pose(pose, target):
+    # Match Chamber's measured EE tolerances and q / -q equivalence.
+    q = np.asarray(pose[3:])
+    norm = np.linalg.norm(q)
+    return (
+        norm > 1e-8
+        and np.linalg.norm(pose[:3] - target[:3]) <= 0.003
+        and abs(np.dot(q / norm, target[3:])) >= np.cos(0.02 / 2)
+    )
+
+
 class RoboDojoWorld:
     fast_exit = True
 
@@ -466,6 +477,12 @@ class RoboDojoWorld:
         for i in range(self.num_envs):
             raw = batch[i]
             joints = np.concatenate([np.ravel(raw["state"][k]) for k in KEYS])
+            # PhysX settling leaves picoradian noise at the X5 zero home pose.
+            # Canonicalize only whole arms at home before the first action.
+            if self.env.take_action_cnt[i] == 0:
+                for arm in (joints[:6], joints[7:13]):
+                    if np.all(np.abs(arm) < 1e-9):
+                        arm.fill(0)
             # get_real_endpose already subtracts the lane origin (wxyz).
             arms = {
                 side: {
@@ -512,18 +529,63 @@ class RoboDojoWorld:
     def execute_command(self, name, args, limit):
         from chamber.rollout.harnesses.tool_motion import dual_poses
 
-        state = self.observations[0]
-        if name == "wait_steps":
-            for _ in range(min(limit, args["steps"])):
-                yield self.step(state["proprio"], render=False)
+        env = self.env
+        limit = min(limit, env.step_lim - env.take_action_cnt[0])
+        if limit <= 0 or env.end_flag[0]:
             return
-        control = {}
-        for side, pose, opening in dual_poses(
-            state["robot_state"]["arms"], args["arms"]
-        ):
-            control[side + "_ee_pose"] = pose
-            control[side + "_ee_joint_state"] = np.array([opening])
-        yield self._dispatch([control], [0], False)[0]
+        state = (self.observations or self._observe(render=False))[0]
+        # A hold always starts at the measured joints, including the idle arm.
+        action = np.array(state["proprio"], dtype=float)
+        targets = {}
+        if name == "move_eef":
+            manager = env.robot_manager
+            robots = {
+                robot.arm_name.split("_")[0]: robot
+                for robot in manager.robot_list
+                if robot.type == "target"
+            }
+            arms = state["robot_state"]["arms"]
+            for side, pose, opening in dual_poses(arms, args["arms"]):
+                if side not in args["arms"]:
+                    continue
+                # World XYZ/WXYZ already targets link6. The TCP offset is metadata.
+                ik = manager.solve_ik(target_pose=pose, env_idx=0, robot=robots[side])
+                if ik["status"] == "Fail":
+                    # Reject the whole command before either arm or gripper moves.
+                    info = {"ik_rejected": True, "applied_steps": 0}
+                    yield state, 0.0, False, False, info
+                    return
+                if ik["status"] != "Success":
+                    raise RuntimeError(f"Unexpected RoboDojo IK status: {ik['status']}")
+                start = 0 if side == "left" else 7
+                action[start : start + 6] = ik["joint_value"]
+                action[start + 6] = opening
+                targets[side] = pose
+
+        # 20 native 25 Hz actions allow about 4 rad at the X5 velocity limit.
+        # EvalEnv handles interpolation, reward and termination inside each tick.
+        ticks = 20 if targets else args["steps"]
+        best = np.linalg.norm(action - state["proprio"])
+        stalled = 0
+        for _ in range(min(limit, ticks)):
+            result = self.step(action, render=False)
+            yield result
+            if result[2] or result[3]:
+                return
+            if not targets:
+                continue
+            arms = result[0]["robot_state"]["arms"]
+            if all(
+                _at_pose(arms[side]["ee_pose"], goal) for side, goal in targets.items()
+            ):
+                return
+            error = np.linalg.norm(action - result[0]["proprio"])
+            if error < best - 1e-4:
+                best, stalled = error, 0
+            else:
+                stalled += 1
+                if stalled >= 3:
+                    return
 
     def step_batch(self, actions, render=True):
         if len(actions) != self.num_envs:
@@ -626,7 +688,7 @@ class RoboDojoWorld:
                         "mode": "absolute",
                         "low": 0.0,
                         "high": 1.0,
-                        "description": "Opening (0 closed, 1 open)",
+                        "description": "Commanded opening (0 closed, 1 open)",
                     },
                 ]
             )
@@ -646,7 +708,8 @@ class RoboDojoWorld:
                         "dof": 6,
                         "gripper": {"open": 1, "close": 0},
                         "tcp_frame": "ee",
-                        "tcp_offset": [0, 0, 0],
+                        # X5 robot_config.yml: gripper_bias along link6 +X.
+                        "tcp_offset": [0.145, 0.0, 0.0],
                     }
                     for side in ("left", "right")
                 }

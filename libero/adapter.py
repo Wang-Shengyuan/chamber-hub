@@ -180,6 +180,7 @@ class LiberoWorld:
             extent = sim.model.stat.extent
             near = sim.model.vis.map.znear * extent
             far = sim.model.vis.map.zfar * extent
+        # robosuite.camera_utils.get_camera_intrinsic_matrix uses (w/2, h/2).
         offset = 0.5 if self.principal_point == "pixel_center" else 0.0
         depths, metadata = {}, {}
         for name, camera in CAMERAS.items():
@@ -322,6 +323,13 @@ class LiberoWorld:
                         "gripper": {"open": -1, "close": 1},
                         "tcp_frame": "ee",
                         "tcp_offset": [0, 0, 0],
+                        "tcp_description": (
+                            "Position is the Panda grip_site, already 97 mm along "
+                            "hand +Z from the wrist. Orientation uses the hand body "
+                            "axes: +Z points toward the fingertips, the fingers open "
+                            "along +Y and -Y and close toward each other, and +X "
+                            "is Y cross Z. Use this hand frame for move_eef."
+                        ),
                     }
                 }
             },

@@ -9,7 +9,14 @@ from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
-from adapter import ToolControl, _preserve_rng, _transform, native_verdict
+from adapter import (
+    WUJI_FEEDBACK,
+    ToolControl,
+    _preserve_rng,
+    _tcp_spec,
+    _transform,
+    native_verdict,
+)
 from wuji_physics import Cloth, Cube, Wok
 from wuji_render import Renderer, start_kit
 
@@ -51,9 +58,9 @@ def action_spec():
                 "dof": 20,
                 "open": [0.0] * 20,
                 "close": [1.0, 0.0, 1.0, 1.0] * 5,
+                "description": WUJI_FEEDBACK,
             },
-            "tcp_frame": "ee",
-            "tcp_offset": [0, 0, 0],
+            **_tcp_spec("G2_crsB_wuji", side),
         }
         for group, size in (("arm", 7), ("gripper", 20)):
             fields.append(

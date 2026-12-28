@@ -5,7 +5,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TASKS = {
-    "adjust_bottle": (400, "Pick up the bottle and hold it upright."),
+    "adjust_bottle": (
+        400,
+        "Lift the bottle upright and move it farther out on the side where it started. Hold the middle of the bottle about 25 cm from the table centerline and 20 cm above the tabletop.",
+    ),
     "beat_block_hammer": (400, "Pick up the hammer and strike the block."),
     "blocks_ranking_rgb": (
         1200,
@@ -36,7 +39,10 @@ TASKS = {
     "open_laptop": (700, "Open the laptop."),
     "open_microwave": (1500, "Open the microwave."),
     "pick_diverse_bottles": (400, "Pick up both bottles, one with each arm."),
-    "pick_dual_bottles": (400, "Pick up both bottles, one with each arm."),
+    "pick_dual_bottles": (
+        400,
+        "Lift both bottles, one with each arm. Bring them side by side over the front center of the table, about 10 cm toward the robot from the table center. Hold their centers about 12 cm apart and 25 cm above the tabletop, keeping the left bottle on the left and the right bottle on the right.",
+    ),
     "place_a2b_left": (
         400,
         "Place the first object named at reset to the left of the second object.",

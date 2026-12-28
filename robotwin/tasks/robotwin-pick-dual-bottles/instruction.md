@@ -1,1 +1,1 @@
-Pick up both bottles, one with each arm.
+Lift both bottles, one with each arm. Bring them side by side over the front center of the table, about 10 cm toward the robot from the table center. Hold their centers about 12 cm apart and 25 cm above the tabletop, keeping the left bottle on the left and the right bottle on the right.

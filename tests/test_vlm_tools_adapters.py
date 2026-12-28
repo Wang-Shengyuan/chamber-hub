@@ -164,7 +164,7 @@ def test_osc_feedback_bounds_hold_and_base(mobile):
 
     w.step = step
     execute(w, "move_eef", {"arms": {"arm": dict(GOAL, position=[1, 0, 0])}})
-    assert len(rows) == 2 and rows[0][6] == 1
+    assert len(rows) == 1 and rows[0][6] == 1
     np.testing.assert_allclose(
         rows[0][:3], [0, -1, 0] if mobile else [1, 0, 0], atol=1e-8
     )
@@ -370,36 +370,164 @@ def test_robotwin_move_eef_preserves_native_success_latch(tmp_path):
         )
 
 
-def test_dojo_batch_ee_keys_and_idle_partner():
+def test_dojo_only_suppresses_reset_noise_at_zero_home():
     w = instance("robodojo", "RoboDojoWorld")
-    calls = []
+    w.num_envs = 1
+    state = {
+        "left_arm_joint_state": np.array([3e-11, -1e-11, 0, 0, 0, 0]),
+        "right_arm_joint_state": np.array([3e-11, 0, 0, 0, 0, 1e-6]),
+        "left_ee_joint_state": [1e-11],
+        "right_ee_joint_state": [1],
+        "left_ee_pose": POSE,
+        "right_ee_pose": POSE,
+    }
+    raw = {"state": state, "instruction": "test"}
+    manager = NS(capture_manager=None, get_obs=lambda env_idx_list: [raw])
+    w.env = NS(obs_manager=manager, take_action_cnt=[0])
+    obs = w._observe(render=False)[0]
+    assert obs["proprio"][:6] == [0] * 6
+    assert obs["robot_state"]["arms"]["left"]["joint_positions"] == [0] * 6
+    assert obs["proprio"][6] == 1e-11
+    assert obs["proprio"][7:13] == state["right_arm_joint_state"].tolist()
+    w.env.take_action_cnt[0] = 1
+    assert w._observe(render=False)[0]["proprio"][0] == 3e-11
+
+
+@pytest.fixture
+def dojo():
+    w = instance("robodojo", "RoboDojoWorld")
+    w.num_envs = 1
+    w.calls, w.solves = [], []
+    w.progress, w.rejected, w.stop_at = 0.2, None, None
+    w.joints = np.array([0.0] * 6 + [0.5] + [0.3] * 6 + [0.6])
+
+    def solve_ik(*, robot, target_pose, env_idx):
+        assert env_idx == 0
+        w.solves.append((robot.arm_name, target_pose.tolist()))
+        if robot.arm_name == w.rejected:
+            return {"status": "Fail"}
+        return {"status": "Success", "joint_value": np.ones(6)}
+
+    def take_action(rows, env_idx_list):
+        assert env_idx_list == [0]
+        (row,) = rows
+        w.calls.append(row)
+        for side, offset in (("left", 0), ("right", 7)):
+            joints = w.joints[offset : offset + 6]
+            delta = row[side + "_arm_joint_state"] - joints
+            joints += np.clip(delta, -w.progress, w.progress)
+            w.joints[offset + 6] = row[side + "_ee_joint_state"][0]
+        w.env.take_action_cnt[0] += 1
+        w.env.end_flag[0] = w.env.take_action_cnt[0] == w.stop_at
+
+    def observe(render):
+        arms = {}
+        for side, offset in (("left", 0), ("right", 7)):
+            q = w.joints[offset]
+            # Position arrives first. The final quaternion has the opposite sign.
+            pose = GOAL["position"] + ([0, 1, 0, 0] if q < 0.99 else [-1, 0, 0, 0])
+            arms[side] = {"ee_pose": pose, "gripper_position": w.joints[offset + 6]}
+        return [{"proprio": w.joints.tolist(), "robot_state": {"arms": arms}}]
+
+    robots = [NS(type="target", arm_name=side + "_arm") for side in ("right", "left")]
+    robots.append(NS(type="support", arm_name="support_arm"))
     w.env = NS(
-        take_action_batch=lambda rows, env_idx_list: calls.append(
-            (rows[0], env_idx_list)
-        ),
+        robot_manager=NS(robot_list=robots, solve_ik=solve_ik),
+        take_action_batch=take_action,
         unstable_envs=set(),
         end_flag=[False],
-        take_action_cnt=[1],
+        success=[True],
+        take_action_cnt=[0],
         step_lim=100,
     )
-    w.num_envs = 1
-    w._observe = lambda render: [dual_state()]
-    w.observations = [dual_state()]
-    execute(w, "move_eef", {"arms": {"left": GOAL}})
-    row, lanes = calls[0]
-    assert lanes == [0] and set(row) == {
-        "left_ee_pose",
-        "right_ee_pose",
-        "left_ee_joint_state",
-        "right_ee_joint_state",
-    }
-    np.testing.assert_allclose(row["right_ee_pose"], POSE)
-    assert row["left_ee_joint_state"].tolist() == [0.25]
-    w.observations = [dual_state()]
-    execute(w, "wait_steps", {"steps": 2})
-    assert len(calls) == 3 and "left_arm_joint_state" in calls[-1][0]
-    w.num_envs = 2
-    assert not w.tool_capabilities()
+    w._observe = observe
+    w.observations = observe(True)
+    return w
+
+
+def test_dojo_link6_ik_once_and_idle_partner(dojo):
+    arms = dojo.action_space_info()["robot_spec"]["arms"]
+    for side in ("left", "right"):
+        assert arms[side]["tcp_frame"] == "ee"
+        assert arms[side]["tcp_offset"] == [0.145, 0.0, 0.0]
+    results = execute(dojo, "move_eef", {"arms": {"left": GOAL}})
+    assert len(results) == dojo.env.take_action_cnt[0] == 5
+    assert dojo.solves == [("left_arm", GOAL["position"] + GOAL["quaternion"])]
+    for row in dojo.calls:
+        np.testing.assert_allclose(row["right_arm_joint_state"], [0.3] * 6)
+        np.testing.assert_allclose(row["left_arm_joint_state"], [1] * 6)
+        assert row["left_ee_joint_state"].tolist() == [0.25]
+        assert row["right_ee_joint_state"].tolist() == [0.6]
+    execute(dojo, "wait_steps", {"steps": 2})
+    assert len(dojo.calls) == 7 and len(dojo.solves) == 1
+    np.testing.assert_allclose(dojo.calls[-1]["left_arm_joint_state"], [1] * 6)
+    dojo.num_envs = 2
+    assert not dojo.tool_capabilities()
+
+
+@pytest.mark.parametrize(
+    "progress,limit,remaining,expected",
+    [(0.2, 100, 100, 5), (0.2, 2, 10, 2), (0.2, 10, 1, 1), (0.01, 99, 99, 20)],
+)
+def test_dojo_dual_budget(dojo, progress, limit, remaining, expected):
+    dojo.progress = progress
+    dojo.env.take_action_cnt[0] = 100 - remaining
+    results = execute(dojo, "move_eef", DUAL, limit)
+    assert len(results) == len(dojo.calls) == expected
+    assert [s for s, _ in dojo.solves] == ["left_arm", "right_arm"]
+    assert dojo.env.take_action_cnt == [100 - remaining + expected]
+    assert all(not row[-1].get("ik_rejected") for row in results)
+    assert results[-1][3] == (remaining == expected)
+    if remaining == expected:
+        assert not execute(dojo, "wait_steps", {"steps": 2})
+
+
+def test_dojo_stall(dojo):
+    dojo.progress = 0
+    results = execute(dojo, "move_eef", DUAL)
+    # Grippers update on the first tick, then three ticks without progress.
+    assert len(results) == 4
+    assert not results[-1][-1].get("ik_rejected")
+
+
+@pytest.mark.parametrize(
+    "name,args", [("move_eef", DUAL), ("wait_steps", {"steps": 8})]
+)
+def test_dojo_stops_at_native_termination(dojo, name, args):
+    dojo.stop_at = 2
+    results = execute(dojo, name, args)
+    assert len(results) == 2 and results[-1][2]
+    assert not execute(dojo, name, args)
+
+
+def test_dojo_worker_bills_only_dispatched_actions(dojo):
+    image = np.zeros((3, 4, 3), dtype=np.uint8)
+    dojo.reset = lambda seed, options: dojo.observations[0]
+    dojo.render_snapshot = lambda: {"images": {"agentview": image}}
+    dojo.render = lambda: dojo.render_snapshot()["images"]
+    worker = AdapterHandler(dojo, max_steps=7)
+    worker.reset(0, {"_chamber_agent_session": True})
+    tool = [{"_chamber_tool": "move_eef", "arguments": DUAL}]
+    dojo.rejected = "right_arm"
+    rejected = worker.step_chunk(tool)
+    assert rejected["info"]["ik_rejected"] and rejected["applied_steps"] == 0
+    dojo.rejected = None
+    moved = worker.step_chunk(tool)
+    assert moved["steps"] == moved["applied_steps"] == 5
+    assert not moved["info"].get("ik_rejected")
+    wait = [{"_chamber_tool": "wait_steps", "arguments": {"steps": 10}}]
+    held = worker.step_chunk(wait)
+    assert held["applied_steps"] == 2 and held["truncated"]
+    assert worker.steps == dojo.env.take_action_cnt[0] == len(dojo.calls) == 7
+
+
+def test_dojo_rejects_dual_atomically_before_any_physics(dojo):
+    dojo.rejected = "right_arm"
+    (result,) = execute(dojo, "move_eef", DUAL)
+    assert result[-1] == {"ik_rejected": True, "applied_steps": 0}
+    assert not dojo.calls and dojo.env.take_action_cnt == [0]
+    assert not execute(dojo, "move_eef", DUAL, 0)
+    assert len(dojo.solves) == 2
 
 
 @pytest.mark.parametrize("dual", [False, True])

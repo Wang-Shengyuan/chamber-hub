@@ -39,6 +39,52 @@ ARX5 = [
 ]
 
 
+# Both observation and IK use the native tool link. Only the agent transforms
+# a desired grasp point into an EE target. Panda is the inner pad midpoint
+# (94.565–112.125 mm in panda_hand). ARX5 uses metadata.json's tcp origin.
+GRASP_OFFSETS = {"panda": (0, 0, 0.103345), "arx5": (0.145, 0, 0)}
+MOVE_TICKS = 60  # Three seconds at the native 20 Hz.
+
+
+def _ee_description(arm):
+    if arm.name == "fr3_sharpa":
+        return "Palm (right_hand_C_MC). Fingertip positions depend on finger joints."
+    if arm.gripper_max_width_m is None:
+        palm = getattr(arm, "palm_frame", None) or "C_MC"
+        return f"Wrist (link6), palm frame {palm}. Fingertips depend on finger joints."
+    if arm.name == "arx5_harvest_shears":
+        return "Wrist (link6) with harvest shears."
+    return "panda_hand" if arm.name == "panda" else "link6"
+
+
+def _pose_errors(pose, goal):
+    q = np.asarray(pose[3:], float)
+    norm = np.linalg.norm(q)
+    if not np.isfinite(norm) or norm < 1e-8:
+        raise RuntimeError("Invalid RUABench EE quaternion")
+    target = np.asarray(goal["quaternion"], float)
+    dot = abs(np.dot(q / norm, target / np.linalg.norm(target)))
+    return (
+        float(np.linalg.norm(np.subtract(pose[:3], goal["position"]))),
+        float(2 * np.arccos(min(dot, 1.0))),
+    )
+
+
+def _seed_kit_cache(root, worker, target):
+    scene = worker.rsplit("-w", 1)[0].removeprefix("ruabench-")
+    source = root / f"kit-{scene}"
+    if not source.is_dir():
+        source = root
+    # Copy only the two SDK roles. Never share writable shader databases or
+    # inherit read-only modes from a frozen seed.
+    for role in ("physics", "renderer"):
+        if (source / role).is_dir():
+            dest = target / role
+            shutil.copytree(source / role, dest, copy_function=shutil.copyfile)
+            for directory, _, _ in os.walk(dest):
+                Path(directory).chmod(0o700)
+
+
 def _runtime():
     env = os.environ
     env.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
@@ -65,20 +111,11 @@ def _runtime():
         ("TEXTURE_CACHE", "textures"),
     ):
         var = "RUABENCH_" + key
-        if var in env:
+        if env.get(var):
             continue
         target = Path(scratch) / name
         if key == "KIT_CACHE" and (seed := env.get("RUABENCH_SEED_CACHE_ROOT")):
-            scene = (
-                env.get("CHAMBER_WORKER_ID", "")
-                .rsplit("-w", 1)[0]
-                .removeprefix("ruabench-")
-            )
-            source = Path(seed) / f"kit-{scene}"
-            if not source.is_dir():
-                source = Path(seed)
-            if (source / "physics").is_dir() or (source / "renderer").is_dir():
-                shutil.copytree(source, target)
+            _seed_kit_cache(Path(seed), env.get("CHAMBER_WORKER_ID", ""), target)
         target.mkdir(exist_ok=True)
         env[var] = str(target)
 
@@ -148,19 +185,76 @@ def _tool_chunk(env, payload, submit):
         env.action_mode = previous
 
 
+def _gripper_visible(obs):
+    # C-TR-01's fixed Panda wrist sees its fingers 3–6 cm away across much of
+    # the lower quarter. A missing robot leaves only distant conveyor geometry.
+    depth = obs["images"]["wrist"]["depth"][0]
+    lower = depth[3 * len(depth) // 4 :]
+    return np.count_nonzero((lower > 0) & (lower < 0.10)) > lower.size * 0.1
+
+
 class _ManualTools:
     """Owner-side hooks for a single manual SDK slot, scoped to this environment."""
 
     pending_tool = None
     ik_rejected = False
 
+    def reset(self, **options):
+        obs, info = super().reset(**options)
+        if self._offline and self.config.task_id == "C-TR-01":
+            # Offline physics is paused here. observe() alone would just read
+            # the same buffers, so request fresh frames at the same sim time.
+            hz = self.config.environment.simulation.physics_hz
+            for _ in range(3):
+                if _gripper_visible(obs):
+                    break
+                self.renderer.wait_initial(
+                    self.render_poses(),
+                    sim_time_s=self.steps / hz,
+                    visuals=self.render_visuals(),
+                    frame_processors=self.render_frame_processors(),
+                    reset_history=True,
+                )
+                obs = self.observe()
+            if not _gripper_visible(obs):
+                raise RuntimeError(
+                    "C-TR-01 reset: Panda gripper missing from wrist depth after "
+                    "three render retries. Check RUABENCH_SEED_CACHE_ROOT."
+                )
+        return obs, info
+
     def _submit_chunk(self, payload):
         self.pending_tool, self.ik_rejected = None, False
         if not isinstance(payload, dict) or not payload.pop("_chamber_tool", False):
             return super()._submit_chunk(payload)
+        bodies = payload["arms"].values() if "arms" in payload else [payload]
+        needs_ik = any(body["kind"] == "ee_abs" for body in bodies)
         keys, size = _tool_chunk(self, payload, super()._submit_chunk)
         self.pending_tool = keys[0]
+        if self._offline and self.pending_tool is not None and needs_ik:
+            self._prepare_ik(self.slots[0])
         return keys, size
+
+    def _prepare_ik(self, slot):
+        # Prepare all participating arms with the SDK's normal timeout and error
+        # handling. Only a control boundary can activate a prepared target.
+        actions = slot.actions
+        actions._prepare(slot.world_state)
+        while actions.pending is not None:
+            actions.update(slot.world_state, control_boundary=False)
+            if actions.error:
+                if not self._acknowledge_ik(slot):
+                    raise RuntimeError(f"RUABench action failed: {actions.error}")
+                # The manual RPC always pulls one iteration before checking for
+                # completion. Return the cancelled chunk without a physics tick.
+                self._iterator = self._rejected_tick(self._iterator)
+                return
+            if actions.pending is not None and self.stop.wait(0.001):
+                raise RuntimeError("RUABench stopped during IK")
+
+    def _rejected_tick(self, physics):
+        self._iterator = physics
+        yield None
 
     def _acknowledge_ik(self, slot):
         # Match the SDK interactive bridge after the controller cancelled the
@@ -202,6 +296,13 @@ class _ManualTools:
             self.renderer = renderer
         if self.ik_rejected:
             obs["ik_rejected"] = True
+        # The SDK consumes these activation records immediately after observe().
+        # Save the accepted IK endpoints, never the still-moving joint readings.
+        if self.pending_tool is not None and not self.ik_rejected:
+            obs["arm_targets"] = {
+                row.get("arm_id", "arm"): row["target_positions_rad"]
+                for row in self._action_records.get(self.pending_tool, ())
+            }
         self.pending_tool, self.ik_rejected = None, False
         robots = slot.world.robots
         for name, robot in robots.items():
@@ -343,8 +444,11 @@ class RUABenchWorld:
                 if dex
                 else {"open": arm.gripper_max_width_m, "close": 0},
                 "tcp_frame": "ee",
-                "tcp_offset": [0, 0, 0],
+                "ee_frame": _ee_description(arm),
+                "tcp_description": _ee_description(arm),
             }
+            if not dex and arm.name in GRASP_OFFSETS:
+                arms[public]["tcp_offset"] = list(GRASP_OFFSETS[arm.name])
             parts = [
                 ("arm", len(arm.arm_joint_names), "rad", "Arm joint targets"),
                 ("gripper", len(arm.hand_joint_names), "rad", "Finger joint targets")
@@ -393,6 +497,9 @@ class RUABenchWorld:
         }
 
     def _limits(self, spec=None):
+        # Called only at construction and reset. Commands never span episodes.
+        self.arm_targets = {}
+        self.tool_grips = {}
         bounds = []
         for name, arm in self.arms.items():
             if arm.gripper_max_width_m is None:
@@ -414,7 +521,6 @@ class RUABenchWorld:
         self.low, self.high = np.asarray(bounds).T
 
     def reset(self, seed=0, options=None):
-        self.tool_grips = {}
         obs, info = self.env.reset(seeds=[int(seed)])
         self.final_info = None
         self.final_observation = None
@@ -430,6 +536,7 @@ class RUABenchWorld:
         self.snapshot = _snapshot(obs) if obs["images"] else None
         arms = {}
         positions = []
+        instruction = obs["instruction"][0]
         for name, arm in self.arms.items():
             state = obs["proprio"]
             if len(self.arms) > 1:
@@ -440,12 +547,15 @@ class RUABenchWorld:
                 else "gripper_width"
             )
             positions.extend((state["joint_position"][0], state[hand][0]))
-            arms[name if len(self.arms) > 1 else "arm"] = {
+            public = name if len(self.arms) > 1 else "arm"
+            arms[public] = {
                 "joint_positions": state["joint_position"][0].tolist(),
                 "gripper_position": state[hand][0].tolist(),
                 "ee_pose": state["ee_world"],
             }
-        instruction = obs["instruction"][0]
+            # vlm-tools only includes numeric TCP offsets from robot_spec.
+            if arm.gripper_max_width_m is None:
+                instruction += f" {public} EE: {_ee_description(arm)}"
         self.measured = arms
         return dict(
             **(self.snapshot or {}),
@@ -485,7 +595,18 @@ class RUABenchWorld:
         payload = (
             {"arms": commands} if len(commands) > 1 else next(iter(commands.values()))
         )
-        return self._send(payload, render)
+        result = self._send(payload, render)
+        if result[-1]["applied_steps"]:
+            for name, body in commands.items():
+                public = name if len(commands) > 1 else "arm"
+                self.arm_targets[public] = body["values"][0]
+                key = (
+                    "hand_positions_rad"
+                    if "hand_positions_rad" in body
+                    else "gripper_width_m"
+                )
+                self.tool_grips[public] = body[key][0]
+        return result
 
     def tool_capabilities(self):
         _require_planner(self.planner_python)
@@ -494,90 +615,152 @@ class RUABenchWorld:
             tools.append("set_hand")
         return tools
 
-    def execute_command(self, name, args, limit):
+    def _tool_payload(self, name, args, *, first):
         from chamber.rollout.harnesses.tool_motion import hand_targets
 
-        if name == "move_eef":
-            _require_planner(self.planner_python)
+        moving = name == "move_eef"
         spec = self.action_space_info()
-        commands = {}
-        hands = {}
-        grips = {}
-        for side in self.arms:
-            public = side if len(self.arms) > 1 else "arm"
-            grip = spec["robot_spec"]["arms"][public]["gripper"]
-            state = self.measured[public]
-            goal = args.get("arms", {}).get(public)
-            if name == "set_hand" and public == args["arm"]:
-                values = hand_targets(grip, args, self.arms[side].hand_joint_names)
-                kind = "hand_abs"
-            elif goal:
-                values = goal["position"] + goal["quaternion"]
-                kind = "ee_abs"
-            elif name == "wait_steps":
-                key = f"{public}_arm" if len(self.arms) > 1 else "arm"
-                field = next(f for f in spec["fields"] if f["name"] == key)
-                values = np.clip(state["joint_positions"], field["low"], field["high"])
-                kind = "joint_abs"
-            else:
+        fields = {f["name"]: f for f in spec["fields"]}
+        goals = args.get("arms", {})
+        dual = len(self.arms) > 1
+        commands, grips = {}, {}
+        for side, arm in self.arms.items():
+            public = side if dual else "arm"
+            goal = goals.get(public)
+            if (moving and not goal) or (name == "set_hand" and public != args["arm"]):
                 continue
-            if kind == "ee_abs" and "dof" in grip:
-                # SDK resolve_action locks the measured hand during EE control.
-                # Submit requested finger changes in the next control interval.
-                commands[side] = {"kind": kind, "values": np.asarray([values], float)}
-                if "gripper" not in goal or limit <= 1:
+            grip = spec["robot_spec"]["arms"][public]["gripper"]
+            dex = "dof" in grip
+            state = self.measured[public]
+            prefix = f"{public}_" if dual else ""
+            field = fields[prefix + "gripper"]
+            fingers = self.tool_grips.get(public, state["gripper_position"])
+            if name == "set_hand":
+                fingers = hand_targets(grip, args, arm.hand_joint_names)
+            elif goal and "gripper" in goal:
+                fingers = hand_targets(grip, goal)
+            fingers = np.clip(np.atleast_1d(fingers), field["low"], field["high"])
+            if moving and first:
+                values = goal["position"] + goal["quaternion"]
+                body = {"kind": "ee_abs", "values": np.asarray([values], float)}
+                if dex:
+                    # IK locks the measured fingers. Apply the hand on the
+                    # next joint tick, keeping the accepted arm endpoint.
+                    commands[side] = body
                     continue
-                values = hand_targets(grip, goal)
-                kind = "hand_abs"
-            if kind == "hand_abs" or (goal and "gripper" in goal):
-                targets = values if kind == "hand_abs" else hand_targets(grip, goal)
-                grips[public] = np.atleast_1d(targets)
-            fingers = grips.get(
-                public, self.tool_grips.get(public, state["gripper_position"])
-            )
-            if "dof" in grip:
-                key = f"{public}_gripper" if len(self.arms) > 1 else "gripper"
-                field = next(f for f in spec["fields"] if f["name"] == key)
-                fingers = np.clip(fingers, field["low"], field["high"])
-                if kind == "hand_abs":
-                    values = fingers
-                field_name = "hand_positions_rad"
+            elif dex and public not in self.arm_targets and name != "wait_steps":
+                # A standalone hand command before any arm target.
+                commands[side] = {"kind": "hand_abs", "values": fingers[None]}
+                grips[public] = fingers
+                continue
             else:
-                fingers = np.clip(fingers, 0, grip["open"])
-                field_name = "gripper_width_m"
-            body = {"kind": kind, "values": np.asarray([values], dtype=float)}
-            if kind != "hand_abs":
-                body[field_name] = np.asarray([fingers])
-            if side in commands:
-                hands[side] = body
-            else:
-                commands[side] = body
-        payload = (
-            {"arms": commands} if len(self.arms) > 1 else next(iter(commands.values()))
-        )
-        remaining = min(limit, args.get("steps", 1))
+                field = fields[prefix + "arm"]
+                values = self.arm_targets.get(public)
+                if values is None:
+                    values = np.clip(
+                        state["joint_positions"], field["low"], field["high"]
+                    )
+                body = {"kind": "joint_abs", "values": np.asarray([values], float)}
+            body["hand_positions_rad" if dex else "gripper_width_m"] = fingers[None]
+            commands[side] = body
+            grips[public] = fingers
+
+        payload = {"arms": commands} if dual else next(iter(commands.values()))
+        return dict(payload, _chamber_tool=True), grips
+
+    def execute_command(self, name, args, limit):
+        moving = name == "move_eef"
+        goals = args.get("arms", {})
+        hand_results = {}
+        if moving:
+            _require_planner(self.planner_python)
+            limit = min(limit, MOVE_TICKS)
+            for side, arm in self.arms.items():
+                public = side if len(self.arms) > 1 else "arm"
+                if arm.gripper_max_width_m is None and "gripper" in goals.get(
+                    public, {}
+                ):
+                    hand_results[public] = {"applied": False}
+        remaining = min(limit, args.get("steps", MOVE_TICKS if moving else 1))
+        best, stalled = np.inf, 0
+        first = True
         while remaining > 0:
-            result = self._send(dict(payload, _chamber_tool=True), False)
-            if result[-1].get("ik_rejected"):
-                # Physics may have moved, but the requested grip was not accepted.
-                yield result
-                return
-            applied = result[-1]["applied_steps"]
-            if applied and not hands:
-                self.tool_grips.update(grips)
-            yield result
-            if result[2] or result[3] or not applied:
-                return
+            payload, grips = self._tool_payload(name, args, first=first)
+            result = self._send(payload, False)
+            info = result[-1]
+            applied = info["applied_steps"]
             remaining -= applied
-            limit -= applied
-        if hands and limit > 0:
-            payload = (
-                {"arms": hands} if len(self.arms) > 1 else next(iter(hands.values()))
-            )
-            result = self._send(dict(payload, _chamber_tool=True), False)
-            if result[-1]["applied_steps"] and not result[-1].get("ik_rejected"):
+            rejected = info.get("ik_rejected", False)
+            if applied and not rejected:
                 self.tool_grips.update(grips)
+                for public, target in grips.items():
+                    if name == "set_hand" or public in hand_results:
+                        hand_results[public] = {
+                            "applied": True,
+                            "target_rad": target.tolist(),
+                            "measured_rad": self.measured[public]["gripper_position"],
+                        }
+            if hand_results:
+                info["hands"] = hand_results.copy()
+            stop = result[2] or result[3] or rejected or not applied
+            if moving and not rejected:
+                errors = {
+                    public: _pose_errors(self.measured[public]["ee_pose"], goal)
+                    for public, goal in goals.items()
+                    if "ee_pose" in self.measured[public]
+                }
+                info["arms"] = {
+                    public: {
+                        "position_error_m": pos,
+                        "rotation_error_rad": rot,
+                        "reached": pos <= 0.003 and rot <= 0.02,
+                    }
+                    for public, (pos, rot) in errors.items()
+                }
+                if (
+                    len(errors) == len(goals)
+                    and goals.keys() <= self.arm_targets.keys()
+                ):
+                    # A wrist turn can temporarily increase Cartesian error
+                    # while every joint advances toward the IK solution.
+                    error = sum(
+                        np.linalg.norm(
+                            np.subtract(
+                                self.measured[k]["joint_positions"], self.arm_targets[k]
+                            )
+                        )
+                        for k in goals
+                    )
+                    if error < best - 1e-4:
+                        best, stalled = error, 0
+                    else:
+                        stalled += 1
+                    reached = all(a["reached"] for a in info["arms"].values())
+                    hand_pending = any(not h["applied"] for h in hand_results.values())
+                    stop |= (reached and not hand_pending) or stalled >= 5
+                else:
+                    # Without a confirmed endpoint only finish a queued hand action.
+                    stop |= not first or not hand_results
+            receipt = {}
+            if "arms" in info:
+                receipt["arm"] = {
+                    public: {
+                        **metrics,
+                        "stalled": stalled >= 5 and not metrics["reached"],
+                    }
+                    for public, metrics in info["arms"].items()
+                }
+            if "hands" in info:
+                receipt["hand"] = {
+                    public: {"applied": bool(hand.get("applied"))}
+                    for public, hand in info["hands"].items()
+                }
+            if receipt:
+                info["receipt"] = receipt
             yield result
+            if stop:
+                return
+            first = False
 
     def _send(self, payload, render):
         from chamber.rollout.wire import InvalidActionError
@@ -598,7 +781,14 @@ class RUABenchWorld:
         rejection = {}
         if obs.get("ik_rejected"):
             elapsed = chunk.get("elapsed_sim_time_s")
-            if not applied and elapsed is not None and elapsed[0] == 0:
+            # A structured rejection requires fresh proprioception for the
+            # worker. A pre-motion refusal without a snapshot is retryable.
+            if (
+                not applied
+                and elapsed is not None
+                and elapsed[0] == 0
+                and "proprio" not in obs
+            ):
                 raise InvalidActionError("EEF target has no accepted IK solution")
             if elapsed is None or not np.isfinite(elapsed[0]) or elapsed[0] < 0:
                 self._observe(obs)
@@ -606,6 +796,12 @@ class RUABenchWorld:
             rejection = {"ik_rejected": True, "elapsed_sim_time_s": float(elapsed[0])}
         elif not applied:
             raise RuntimeError("RUABench returned no executed action or rejection")
+        elif "arm_targets" in obs:
+            if not obs["arm_targets"]:
+                raise RuntimeError(
+                    "RUABench executed a tool tick without an arm target"
+                )
+            self.arm_targets.update(obs["arm_targets"])
         return (
             self._observe(obs),
             float(reward[0]),

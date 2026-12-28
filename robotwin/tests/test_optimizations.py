@@ -59,6 +59,11 @@ def runtime(tmp_path, monkeypatch):
             return -np.ones((2, 2, 4), dtype=np.float32)
 
     class Robot:
+        left_entity = right_entity = SimpleNamespace(
+            get_active_joints=lambda: [0, 1], get_qpos=lambda: np.zeros(2)
+        )
+        left_gripper = right_gripper = ((0, 1, 0), (1, 1, 0))
+
         def _pilot_set_planner(self, seed):
             calls.append(("planner", seed))
             self.left_planner = object()

@@ -86,6 +86,103 @@ def adapter(monkeypatch):
     return adapter
 
 
+def configured_arms(adapter, monkeypatch, tmp_path, model, opened, scale, dof=1):
+    cfg = {
+        "left_arm_joints": list(range(7)),
+        "right_arm_joints": list(range(7)),
+        "gripper_joints": list(range(2 * dof)),
+        "init_gripper_open": [opened] * (2 * dof),
+        "gripper_scale": scale,
+        "waist_joints": [],
+        "head_joints": [],
+    }
+    monkeypatch.setitem(
+        sys.modules,
+        "geniesim_benchmark.utils.name_utils",
+        NS(ROBOT_CONFIGS={model: cfg}, robot_type_mapping=lambda name: name),
+    )
+    tasks = tmp_path / "eval_tasks"
+    tasks.mkdir()
+    (tasks / "test.json").write_text(
+        json.dumps({"robot": {"robot_cfg": model + ".json"}})
+    )
+    world = object.__new__(adapter.World)
+    world.bench = NS(args=NS(task_name="test"))
+    world.conf = tmp_path
+    world._configure()
+    return world.action_space_info()["robot_spec"]["arms"]
+
+
+@pytest.mark.parametrize(
+    "model,offset,opening,scale,codes",
+    [
+        ("G1_omnipicker", [0, 0, 0.14308], 0.785, -1, (-0.785, 0)),
+        ("G2_omnipicker", [0, 0, 0.14845], 0.785, -1, (-0.785, 0)),
+        ("G2_crsB_90d", [0, 0, 0.185], 1, 1, (0, -0.9)),
+        ("arx", [0.15, 0, 0], 0.044, -3.5 / 0.044, (-3.5, 0)),
+        ("agilex", [0, 0, 0.14], 0.04, -3.5 / 0.04, (-3.5, 0)),
+    ],
+)
+def test_tcp_and_gripper_codes(
+    adapter, monkeypatch, tmp_path, model, offset, opening, scale, codes
+):
+    from chamber.rollout.harnesses.tool_motion import hand_targets
+    from scipy.spatial.transform import Rotation
+
+    arms = configured_arms(adapter, monkeypatch, tmp_path, model, opening, scale)
+    for side, arm in arms.items():
+        assert arm["tcp_frame"] == "ee" and arm["tcp_offset"] == offset
+        grip = arm["gripper"]
+        for fraction, code in enumerate(codes):
+            assert hand_targets(grip, {"gripper": fraction}) == pytest.approx(code)
+        desc = grip["description"]
+        assert f"{codes[0]} open, {codes[1]} closed" in desc
+        assert "raw sensor" not in desc
+        assert ("scaled" in desc) == (model != "G2_crsB_90d")
+
+        # The center link's axes are side-specific. Check the forward rotation
+        # independently, since a wrong fixed rotation can still round-trip.
+        axes = {
+            ("G1_omnipicker", "right"): [0, 0, 180],
+            ("arx", "left"): [90, 0, 90],
+            ("arx", "right"): [-90, 0, -90],
+            ("agilex", "left"): [0, 0, 180],
+        }
+        local = Rotation.from_euler(
+            "xyz", axes.get((model, side), [0, 0, 0]), degrees=True
+        )
+        for angles in ([0, 90, 0], [27, -41, 109]):
+            wrist = Rotation.from_euler("xyz", angles, degrees=True)
+            xyz = np.array([0.7, -0.2, 1.1])
+            ee = [*xyz, *np.roll(wrist.as_quat(), 1)]
+            center = adapter.grasp_center_pose(arm, ee)
+            np.testing.assert_allclose(
+                center[:3], xyz + wrist.apply(offset), atol=1e-12, rtol=0
+            )
+            actual = Rotation.from_quat(np.roll(center[3:], -1))
+            assert (actual.inv() * wrist * local).magnitude() < 1e-12
+            back = adapter.end_link_pose(arm, center)
+            np.testing.assert_allclose(back[:3], xyz, atol=1e-12, rtol=0)
+            assert abs(np.dot(back[3:], ee[3:])) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_wuji_hand_base_is_not_a_grasp_center(adapter, monkeypatch, tmp_path):
+    from wuji import action_spec
+
+    isaac = configured_arms(adapter, monkeypatch, tmp_path, "G2_crsB_wuji", 0, 1, 20)
+    for arms in (isaac, action_spec()["robot_spec"]["arms"]):
+        for arm in arms.values():
+            assert "tcp_offset" not in arm and "tcp_quaternion" not in arm
+            assert "hand base is 0.0341 m along local +Z" in arm["tcp_description"]
+            assert "no fixed grasp center" in arm["tcp_description"]
+            assert "thumb, index, middle, ring, pinky" in arm["gripper"]["description"]
+            assert arm["gripper"]["close"] == [1.0, 0.0, 1.0, 1.0] * 5
+
+
+def test_unknown_mount_does_not_advertise_zero_offset(adapter):
+    assert "tcp_offset" not in adapter._tcp_spec("unknown", "left")
+
+
 def test_early_submit_releases_eval_before_warm_reset(monkeypatch, adapter):
     world = object.__new__(adapter.World)
     sdk = "geniesim_benchmark."
