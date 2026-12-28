@@ -3,6 +3,20 @@
 All notable changes to **Chamber Hub** are documented here and published on
 [GitHub Releases](https://github.com/tsinghua-fib-lab/chamber-hub/releases).
 
+## [v0.1.6](https://github.com/tsinghua-fib-lab/chamber-hub/releases/tag/v0.1.6) — 2026-12-27
+
+### Highlights
+- **RoboDojo (#15)** — Local policies can run without the optional `client_server` submodule. Startup failures now print their traceback before Isaac Sim shuts down.
+- **RUA-Bench (#16)** — With Chamber v0.1.5, dynamic tasks allow up to 900 seconds for `env.finish()` via `runtime.verify_timeout_s`.
+
+### Refresh Local Tasks
+```bash
+chamber datasets pull robodojo@1.0 --force
+chamber datasets pull ruabench@0.2.0 --force
+```
+
+---
+
 ## [v0.1.5](https://github.com/tsinghua-fib-lab/chamber-hub/releases/tag/v0.1.5) — 2026-12-27
 
 ### Highlights
