@@ -9,12 +9,36 @@ The default image installs the pinned SDK's cuRobo planner for `-a vlm-tools`.
 Use `--build-arg WITH_PLANNER=0` only for joint control. The adapter detects
 `$RUABENCH_ROOT/.venv-planner/bin/python`. Set `RUABENCH_PLANNER_PYTHON` for a
 different planner interpreter. Tool discovery verifies the cuRobo import before
-the first model turn. An IK rejection with zero executed actions and zero elapsed
-simulation time raises an invalid-action error. If simulation time or the action
-count advanced, the adapter returns a fresh observation with `ik_rejected = true`
-and skips any queued hand command. Missing, nonfinite or negative elapsed time
-on rejection remains fatal. Terminal observations and scores stay fixed until
-reset, including when online physics finished during inference.
+the first model turn.
+
+### Tool motion
+
+Both `ee_pose` and `move_eef` use the native tool link in world XYZ/WXYZ.
+For a desired grasp point, subtract the **target** rotation applied to
+`tcp_offset` exactly once to get the commanded link position.
+
+- Panda uses `panda_hand` with local +Z 103.345 mm, the estimated midpoint
+  of the inner collision pads (94.565–112.125 mm in the release USD).
+- ARX5 uses `link6` with local +X 145 mm. The flip-parcel task's +90° Y
+  rotation maps its grasp +Z to link +X. Command the link orientation.
+- Sharpa uses the ARX5 wrist (`link6`, palm `left_hand_C_MC` or
+  `right_hand_C_MC`) or FR3 palm (`right_hand_C_MC`). Fingertip contact
+  depends on the finger joints. Neither Sharpa nor the harvest shears
+  inherit a parallel-gripper offset.
+
+A move solves IK once, then tracks the accepted joint targets at 20 Hz until
+all requested links are within 3 mm and 0.02 rad, joint error stalls for five
+ticks, the episode ends, or 60 ticks or the remaining budget are spent.
+`wait_steps` retains the arm and finger targets. Sharpa IK locks measured
+fingers for its first tick. A requested hand change starts on the next tick
+if budget permits. Step info reports arm errors and hand application separately.
+
+Offline IK is checked before activation. An infeasible request returns
+`ik_rejected = true` with zero executed actions and skips the queued hand
+command. Online physics may advance while planning. The adapter preserves
+the SDK's actual counts and elapsed time on rejection. Unknown elapsed time
+is fatal. Terminal observations and scores stay fixed until reset, including
+when online physics finished during inference.
 
 ## Setup
 
