@@ -99,15 +99,26 @@ It is not a measured upper bound across all layouts.
   requirements where applicable.
 * Actions and proprioception have 14 values, left arm first, then right.
   Each group contains six absolute joint angles in radians and one normalized
-  gripper position (0 closed, 1 open). Chamber exposes scalar bounds of ±π
-  and RoboDojo clips each gripper to [0, 1].
+  gripper opening (0 closed, 1 open). The gripper channel reports the last
+  commanded opening and cannot confirm finger contact. Chamber exposes scalar
+  bounds of ±π and RoboDojo clips each gripper to [0, 1].
+  Before the first action, an arm with all six joint angles within 1 nanoradian
+  of zero reports its exact home pose to suppress PhysX settling noise. This
+  leaves physics, grippers, EE poses and post-action joint readings untouched.
+* `move_eef` takes a world XYZ/WXYZ pose for link6. Each X5 grasp center lies
+  0.145 m along local +X from link6. The adapter solves IK once per requested
+  arm and holds an idle arm at its measured joints. An IK failure rejects the
+  whole command before physics advances. Otherwise each 25 Hz control tick
+  spends one official step, until all requested poses are within 3 mm and
+  0.02 rad, three ticks stall, the episode ends, or the smaller of 20 ticks
+  and the remaining budget is spent. `wait_steps` holds the current joints.
 * `cam_head`, `cam_left_wrist`, and `cam_right_wrist` return upright 640×480
   RGB uint8 images. The observation manager synchronizes all three captures.
   Use `num_envs=1` for interactive snapshots with aligned float32 depth in
   meters. Batched RL workers keep the three tiled RGB cameras and report
   `has_depth=false`. Camera transforms and arm poses use the same world
   coordinates relative to each environment's origin.
-* Each step uses `EvalEnv.take_action` and its official end check. Step reward
+* Each step uses `EvalEnv.take_action_batch` and its official end check. Step reward
   is binary. Success always earns 100 raw points and reward 1. An unsuccessful
   episode retains its process points (zero if unavailable) and receives those
   points divided by 100 as reward. The worker substitutes local actions for

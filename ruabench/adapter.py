@@ -39,6 +39,21 @@ ARX5 = [
 ]
 
 
+def _seed_kit_cache(root, worker, target):
+    scene = worker.rsplit("-w", 1)[0].removeprefix("ruabench-")
+    source = root / f"kit-{scene}"
+    if not source.is_dir():
+        source = root
+    # Copy only the two SDK roles. Never share writable shader databases or
+    # inherit read-only modes from a frozen seed.
+    for role in ("physics", "renderer"):
+        if (source / role).is_dir():
+            dest = target / role
+            shutil.copytree(source / role, dest, copy_function=shutil.copyfile)
+            for directory, _, _ in os.walk(dest):
+                Path(directory).chmod(0o700)
+
+
 def _runtime():
     env = os.environ
     env.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
@@ -65,20 +80,11 @@ def _runtime():
         ("TEXTURE_CACHE", "textures"),
     ):
         var = "RUABENCH_" + key
-        if var in env:
+        if env.get(var):
             continue
         target = Path(scratch) / name
         if key == "KIT_CACHE" and (seed := env.get("RUABENCH_SEED_CACHE_ROOT")):
-            scene = (
-                env.get("CHAMBER_WORKER_ID", "")
-                .rsplit("-w", 1)[0]
-                .removeprefix("ruabench-")
-            )
-            source = Path(seed) / f"kit-{scene}"
-            if not source.is_dir():
-                source = Path(seed)
-            if (source / "physics").is_dir() or (source / "renderer").is_dir():
-                shutil.copytree(source, target)
+            _seed_kit_cache(Path(seed), env.get("CHAMBER_WORKER_ID", ""), target)
         target.mkdir(exist_ok=True)
         env[var] = str(target)
 
@@ -148,11 +154,43 @@ def _tool_chunk(env, payload, submit):
         env.action_mode = previous
 
 
+def _gripper_visible(obs):
+    # C-TR-01's fixed Panda wrist sees its fingers 3–6 cm away across much of
+    # the lower quarter. A missing robot leaves only distant conveyor geometry.
+    depth = obs["images"]["wrist"]["depth"][0]
+    lower = depth[3 * len(depth) // 4 :]
+    return np.count_nonzero((lower > 0) & (lower < 0.10)) > lower.size * 0.1
+
+
 class _ManualTools:
     """Owner-side hooks for a single manual SDK slot, scoped to this environment."""
 
     pending_tool = None
     ik_rejected = False
+
+    def reset(self, **options):
+        obs, info = super().reset(**options)
+        if self._offline and self.config.task_id == "C-TR-01":
+            # Offline physics is paused here. observe() alone would just read
+            # the same buffers, so request fresh frames at the same sim time.
+            hz = self.config.environment.simulation.physics_hz
+            for _ in range(3):
+                if _gripper_visible(obs):
+                    break
+                self.renderer.wait_initial(
+                    self.render_poses(),
+                    sim_time_s=self.steps / hz,
+                    visuals=self.render_visuals(),
+                    frame_processors=self.render_frame_processors(),
+                    reset_history=True,
+                )
+                obs = self.observe()
+            if not _gripper_visible(obs):
+                raise RuntimeError(
+                    "C-TR-01 reset: Panda gripper missing from wrist depth after "
+                    "three render retries. Check RUABENCH_SEED_CACHE_ROOT."
+                )
+        return obs, info
 
     def _submit_chunk(self, payload):
         self.pending_tool, self.ik_rejected = None, False
