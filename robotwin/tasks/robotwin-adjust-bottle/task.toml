@@ -2,7 +2,7 @@ schema_version = "1.1"
 
 [task]
 name = "robotwin/robotwin-adjust-bottle"
-description = "Pick up the bottle and hold it upright."
+description = "Lift the bottle upright and move it farther out on the side where it started. Hold the middle of the bottle about 25 cm from the table centerline and 20 cm above the tabletop."
 
 [metadata.chamber]
 format = "chamber/0.4"

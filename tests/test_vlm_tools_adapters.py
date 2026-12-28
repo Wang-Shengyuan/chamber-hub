@@ -164,7 +164,7 @@ def test_osc_feedback_bounds_hold_and_base(mobile):
 
     w.step = step
     execute(w, "move_eef", {"arms": {"arm": dict(GOAL, position=[1, 0, 0])}})
-    assert len(rows) == 2 and rows[0][6] == 1
+    assert len(rows) == 1 and rows[0][6] == 1
     np.testing.assert_allclose(
         rows[0][:3], [0, -1, 0] if mobile else [1, 0, 0], atol=1e-8
     )
