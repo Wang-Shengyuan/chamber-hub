@@ -211,10 +211,11 @@ def test_public_detail_keeps_scene_goal_and_excludes_private_info(runtime):
     assert instruction({"instruction": goal}) == goal
 
 
-def test_failed_start_cleanup_and_original_defaults(runtime):
+def test_failed_start_cleanup_and_original_defaults(runtime, capsys):
     runtime.fail = True
     with pytest.raises(RuntimeError, match="startup"):
         runtime.factory("demo", isolate_shader_cache=True)
+    assert "RuntimeError: startup" in capsys.readouterr().err
     assert not runtime.root.exists()
     assert runtime.events == [("app", False)]
     runtime.fail = False
@@ -223,6 +224,61 @@ def test_failed_start_cleanup_and_original_defaults(runtime):
     assert runtime.cuda == "previous"
     assert runtime.root == Path.cwd() / "kit"
     world.close()
+
+
+def test_failed_start_flushes_traceback_before_immediate_exit(runtime, monkeypatch, capsys):
+    def immediate_exit(self, skip_cleanup):
+        assert skip_cleanup
+        raise SystemExit(0)
+
+    monkeypatch.setattr(
+        sys.modules["isaaclab.app"].AppLauncher, "close", immediate_exit
+    )
+    runtime.fail = True
+    with pytest.raises(SystemExit):
+        runtime.factory("demo", isolate_shader_cache=True)
+    assert "RuntimeError: startup" in capsys.readouterr().err
+    assert not runtime.root.exists()
+
+
+def test_environment_stubs_missing_client_server(tmp_path, monkeypatch):
+    module = runpy.run_path(str(ADAPTER))
+    monkeypatch.setattr(module["importlib"].util, "find_spec", lambda name: None)
+    for mod in ("client_server", "client_server.ws", "client_server.ws.model_client"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    monkeypatch.setitem(sys.modules, "omegaconf", SimpleNamespace(OmegaConf=None))
+
+    def fail_after_stub(*args, **kwargs):
+        raise RuntimeError("reached_eval_env")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "src.eval_client",
+        SimpleNamespace(eval_env=SimpleNamespace(WsModelClient=None)),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "task.RoboDojo.task_registry",
+        SimpleNamespace(task_config_path=fail_after_stub),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "utils.load_file",
+        SimpleNamespace(load_yaml=fail_after_stub),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "utils.pipeline_utils",
+        SimpleNamespace(
+            process_config=fail_after_stub, process_randomization=fail_after_stub
+        ),
+    )
+    with pytest.raises(RuntimeError, match="reached_eval_env"):
+        module["_environment"](tmp_path, "align_blocks", object(), 1)
+    assert (
+        sys.modules["client_server.ws.model_client"].WsModelClient
+        is module["_LocalPolicy"]
+    )
 
 
 def test_recording_flags_preserve_capture(runtime):

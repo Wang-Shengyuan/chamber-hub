@@ -1,10 +1,13 @@
 """One headless RoboDojo EvalEnv per Chamber worker (main thread)."""
 
+import importlib.util
 import os
 import random
 import sys
 import tempfile
 import tomllib
+import traceback
+import types
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
 from functools import lru_cache, wraps
@@ -105,6 +108,18 @@ def _recording(cfg, record_video):
 
 def _environment(root, task_name, app, num_envs, *, record_video=False):
     from omegaconf import OmegaConf
+
+    # Chamber replaces WsModelClient with _LocalPolicy, so checkouts without the
+    # unused XPolicyLab websocket submodule still work out of the box.
+    if importlib.util.find_spec("client_server") is None:
+        for mod_name in (
+            "client_server",
+            "client_server.ws",
+            "client_server.ws.model_client",
+        ):
+            sys.modules.setdefault(mod_name, types.ModuleType(mod_name))
+        sys.modules["client_server.ws.model_client"].WsModelClient = _LocalPolicy
+
     from src.eval_client import eval_env
     from task.RoboDojo.task_registry import task_config_path
     from utils.load_file import load_yaml
@@ -261,8 +276,16 @@ class RoboDojoWorld:
                     )
                 )
             self.app = _app(cache_root)
-            # Kit may exit the process inside close. Unwind env and cache first.
-            resources.callback(self.app.close, skip_cleanup=True)
+            # Kit may call os._exit(0) inside close(skip_cleanup=True). Unwind
+            # env and cache first, and flush any active traceback to stderr
+            # before immediate_exit hides startup failures.
+            def _close_app():
+                if sys.exc_info()[0] is not None:
+                    traceback.print_exc(file=sys.stderr)
+                    sys.stderr.flush()
+                self.app.close(skip_cleanup=True)
+
+            resources.callback(_close_app)
             resources.callback(_app.cache_clear)
             resources.enter_context(cache.pop_all())
             self.num_envs = num_envs
