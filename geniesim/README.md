@@ -152,6 +152,36 @@ When pixel noise, occlusion or frame drops are enabled, all views are RGB-only
 for the episode. Lens masks persist between frames and reset with the episode.
 Physical camera repositioning alone retains the measured calibration.
 
+### End link and grasp center
+
+`ee_pose` and `move_eef` use the arm's `end_link`. Each parallel gripper's
+`robot_spec.arms[side]` gives the center link's local translation in metres
+(`tcp_offset`) and rotation in WXYZ order (`tcp_quaternion`). For a wrist
+pose `(p, R)`, the center position is `p + R @ tcp_offset`. To reach a center
+position with a chosen wrist orientation, subtract the offset rotated by
+that **target** orientation. For full poses, `grasp_center_pose` and
+`end_link_pose` in [adapter.py](adapter.py) compose and invert the mounted
+transform, including the side-specific center axes.
+
+| Robot | Local center offset | Measured gripper_position, open → closed |
+| --- | --- | --- |
+| G1 Omnipicker | +Z 143.08 mm | −0.785 → 0 (sign-flipped radians) |
+| G2 Omnipicker | +Z 148.45 mm | −0.785 → 0 (sign-flipped radians) |
+| G2 crsB 90D | +Z 185 mm | 0 → −0.9 (radians) |
+| ARX | +X 150 mm | −3.5 → 0 (scaled travel) |
+| AgileX | +Z 140 mm | −3.5 → 0 (scaled travel) |
+
+The G2 Omnipicker adds a 5.37 mm connector to the 143.08 mm tool. The 90D
+coin task selects `robot_full_body_collision.usda` via its YAML override.
+That asset and `robot_fix.usda` both settle at 185 mm under the fixed joint,
+despite the 137.45 mm initial transform in `robot_fix.usda`. The tool's
+`gripper` command uses a closed fraction from 0 (open) to 1 (closed).
+
+For Wuji, the hand base is 34.1 mm along local +Z. The contact location
+depends on finger posture, so the adapter omits the parallel-gripper offset.
+`gripper_position` reports four joint angles in radians per finger, ordered
+thumb through pinky. This applies to Isaac and the three Wuji physics backends.
+
 Following [equations 9–10](https://arxiv.org/pdf/2611.27042#page=8),
 `metric.py` averages valid episodes within each Policy track, then averages
 the unrounded track means equally. Missing, errored and explicitly invalid

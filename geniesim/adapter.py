@@ -22,6 +22,53 @@ else:  # Chamber loads adapters by filename with the dataset on sys.path.
 SIDES = ("left", "right")
 IMAGE_AUGMENTATIONS = ("camera_noise", "camera_occlusion", "camera_drop_frame")
 
+# Local arm end_link -> gripper center in metres. The G2 Omnipicker adds a
+# 5.37 mm connector. On 90D the fixed joint settles at 185 mm even though
+# robot_fix.usda authors the uninitialized center Xform at 137.45 mm.
+_CENTER_OFFSETS = {
+    "G1_omnipicker": (0.0, 0.0, 0.14308),
+    "G2_omnipicker": (0.0, 0.0, 0.14845),
+    "G2_crsB_90d": (0.0, 0.0, 0.185),
+    "arx": (0.15, 0.0, 0.0),
+    "agilex": (0.0, 0.0, 0.14),
+}
+# Center-link axes can differ between hands even for the same translation.
+_CENTER_WXYZ = {
+    ("G1_omnipicker", "right"): (0.0, 0.0, 0.0, 1.0),
+    ("arx", "left"): (0.5, 0.5, 0.5, 0.5),
+    ("arx", "right"): (0.5, -0.5, 0.5, -0.5),
+    ("agilex", "left"): (0.0, 0.0, 0.0, 1.0),
+}
+
+
+def _tcp_spec(model, side):
+    if model == "G2_crsB_wuji":
+        return {
+            "tcp_frame": "ee",
+            "tcp_description": (
+                "EE is the arm end_link. The hand base is 0.0341 m along local +Z. "
+                "Grasp location depends on finger posture. There is no fixed grasp center."
+            ),
+        }
+    if model not in _CENTER_OFFSETS:
+        # Unknown mount geometry is not a zero-length tool.
+        return {"tcp_frame": "ee"}
+    return {
+        "tcp_frame": "ee",
+        "tcp_offset": list(_CENTER_OFFSETS[model]),
+        "tcp_quaternion": list(_CENTER_WXYZ.get((model, side), (1.0, 0.0, 0.0, 0.0))),
+        "tcp_description": (
+            "EE is end_link. Grasp center = EE position + EE rotation × local offset. "
+            "Subtract the target-rotated offset to command move_eef."
+        ),
+    }
+
+
+WUJI_FEEDBACK = (
+    "gripper_position gives 20 joint angles in radians, thumb, index, middle, "
+    "ring, pinky, joints 1–4 per finger."
+)
+
 
 @contextmanager
 def _preserve_rng():
@@ -166,6 +213,18 @@ def _pose(matrix):
 
     quat = Rotation.from_matrix(matrix[:3, :3]).as_quat()
     return [*matrix[:3, 3].tolist(), *np.roll(quat, 1).tolist()]
+
+
+def grasp_center_pose(arm, ee_pose):
+    """World XYZ + WXYZ of the mounted center link from a parallel gripper EE."""
+    tcp = _transform(arm["tcp_offset"], arm["tcp_quaternion"])
+    return _pose(_transform(ee_pose[:3], ee_pose[3:]) @ tcp)
+
+
+def end_link_pose(arm, center_pose):
+    """Convert a desired world center-link pose to the move_eef target."""
+    tcp = _transform(arm["tcp_offset"], arm["tcp_quaternion"])
+    return _pose(_transform(center_pose[:3], center_pose[3:]) @ np.linalg.inv(tcp))
 
 
 def _augmented(config):
@@ -481,18 +540,27 @@ class World(ToolControl):
                 opened, closed = 0.0, -0.9
             gripper = {"dof": g}
             if g == 1:
-                gripper.update(open=opened, close=closed)
+                feedback = (
+                    "scaled joint feedback"
+                    if cfg.get("gripper_scale", 1.0) != 1.0
+                    else "a joint angle in radians"
+                )
+                gripper.update(
+                    open=opened,
+                    close=closed,
+                    description=f"gripper_position is {feedback} ({opened:g} open, {closed:g} closed).",
+                )
             else:
                 # Wuji uses direct radians, four joints per finger. Keep spread fixed.
                 gripper.update(
                     open=cfg["init_gripper_open"][index * g : (index + 1) * g],
                     close=[0.0 if i % 4 == 1 else 1.0 for i in range(g)],
+                    description=WUJI_FEEDBACK,
                 )
             arms[side] = {
                 "dof": n,
                 "gripper": gripper,
-                "tcp_frame": "ee",
-                "tcp_offset": [0, 0, 0],
+                **_tcp_spec(model, side),
             }
             self.fields.append(
                 {"name": f"{side}_arm", "size": n, "low": -np.pi, "high": np.pi}
