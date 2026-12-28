@@ -101,3 +101,10 @@ def test_every_adapter_env_var_is_allowed_by_chamber():
         if not _allowed(key):
             stripped.setdefault(key, []).append("ruabench/adapter.py")
     assert stripped == {}, f"Chamber subprocess_env strips adapter env vars: {stripped}"
+
+
+def test_ruabench_declares_verify_timeout_for_dynamic_finish():
+    spec = WorkerSpec.from_task(
+        ROOT / "ruabench/tasks/ruabench-pick-parcel-single", sandbox="local"
+    )
+    assert spec.verify_timeout_s == 900

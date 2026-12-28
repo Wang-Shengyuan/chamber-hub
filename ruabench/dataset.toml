@@ -10,6 +10,7 @@ tasks = ["tasks/*"]
 graphics = "kit"
 startup_timeout_s = 600
 reset_timeout_s = 900
+verify_timeout_s = 900
 required_env = ["RUABENCH_ROOT", "RUABENCH_USD_ASSETS"]
 
 # Official process/milestone credit divided by 100. Completion always pays 1.
