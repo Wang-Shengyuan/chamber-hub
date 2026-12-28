@@ -35,12 +35,29 @@ chamber run -p tasks/robodojo-align-blocks --mode eval --env local \
 ```
 
 The five-turn cap is only for the RL smoke test. Keep Kit, CUDA and OptiX
-caches writable. An offline Kit installation needs the extensions required by
-the pinned Isaac Lab experience, including the matching URDF importer. Supply
-a curated local extension folder with `ROBODOJO_EXTS`. Local workers place Kit and
-`eval_result` in their own scratch directory.
+caches writable. Local workers place Kit and `eval_result` in their own
+scratch directory.
 The worker owns the main thread and one SimulationApp. Closing it invokes
 Kit's immediate shutdown after the environment has released its cameras.
+
+### Startup diagnostics
+
+If Chamber reports `no hello`, open the worker log named in that error.
+First check that `ROBODOJO_ROOT` points to the checkout containing
+`env_cfg/arx_x5.yml`. Both settings below are optional for a complete
+installation.
+
+* If Kit cannot resolve `omni.kit.usd`, check the version of
+  `isaacsim.asset.importer.urdf` pinned by the Isaac Lab experience. For
+  example, an installation with only 2.4.30 cannot satisfy a 2.4.31 pin.
+  The worker disables Kit's online registry. Set `ROBODOJO_EXTS` to the
+  absolute path of a local extension folder containing the required version.
+* If setuptools-scm cannot determine the cuRobo version, install cuRobo from
+  a Git checkout with version tags. For a source snapshot without Git metadata,
+  set `SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO` to the snapshot's
+  actual version in the worker environment.
+
+### Worker caches
 
 For a paired startup test, set `isolate_shader_cache = true` in the task's
 `adapter_kwargs`. Leave `ROBODOJO_KIT_ARGS` free of portable-root overrides.

@@ -139,10 +139,16 @@ def _lazy_robot(robot):
 
 @contextmanager
 def _ee_plan_guard(env):
-    """Route empty EE paths through RoboTwin's native joint-hold fallback."""
+    """Use RoboTwin's per-arm joint hold for empty EE paths and TOPPRA failures."""
 
     def plan_or_hold(plan, *args, **kwargs):
-        result = plan(*args, **kwargs)
+        try:
+            result = plan(*args, **kwargs)
+        except RuntimeError as exc:
+            # MPlib 0.2.1 raises this when TOPPRA cannot time the path.
+            if str(exc) != "Fail to parameterize path":
+                raise
+            return {"status": "Fail"}
         # Unlike qpos, EE interpolation divides by both successful path lengths
         # even when one arm is already at its target.
         if result["status"] == "Success" and result["position"].shape[0] == 0:

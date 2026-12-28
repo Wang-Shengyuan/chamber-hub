@@ -52,8 +52,60 @@ def _instruction(raw):
     return f"{raw['instruction']}\n\n{detail}" if detail else raw["instruction"]
 
 
+def _checkout_root():
+    checkout = os.environ.get("ROBODOJO_ROOT", "")
+    if not checkout.strip():
+        raise RuntimeError(
+            "Set ROBODOJO_ROOT to the RoboDojo checkout containing env_cfg/arx_x5.yml."
+        )
+    root = Path(checkout).expanduser().resolve()
+    if not (root / "env_cfg/arx_x5.yml").is_file():
+        raise RuntimeError(f"Invalid ROBODOJO_ROOT {root}: missing env_cfg/arx_x5.yml.")
+    return root
+
+
+@contextmanager
+def _curobo_preflight():
+    # Probe the top-level package before Kit when visible. Kit can also add
+    # import paths, so diagnose the same failure during EvalEnv setup.
+    try:
+        if "curobo" not in sys.modules and importlib.util.find_spec("curobo"):
+            importlib.import_module("curobo")
+        yield
+    except LookupError as exc:
+        message = str(exc).lower()
+        if (
+            "setuptools-scm was unable to detect version for" not in message
+            or "curobo" not in message
+        ):
+            raise
+        raise RuntimeError(
+            "setuptools-scm could not detect the cuRobo version. Install cuRobo "
+            "from a Git checkout with tags or set "
+            "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO to the matching "
+            "version in the worker environment."
+        ) from exc
+
+
 @lru_cache(maxsize=1)
 def _app(cache_root=None):
+    try:
+        return _launch_app(cache_root)
+    except (ImportError, RuntimeError) as exc:
+        message = str(exc)
+        if (
+            "omni.kit.usd" not in message
+            and "isaacsim.asset.importer.urdf" not in message
+        ):
+            raise
+        raise RuntimeError(
+            "Isaac Sim could not load omni.kit.usd or the URDF importer. "
+            "Set ROBODOJO_EXTS to a local extension folder containing the "
+            "isaacsim.asset.importer.urdf version required by Isaac Lab."
+        ) from exc
+
+
+def _launch_app(cache_root):
     from env.camera_manager.capture.render_sync import zero_delay_kit_args
     from isaaclab.app import AppLauncher
 
@@ -248,7 +300,7 @@ class RoboDojoWorld:
     def __init__(
         self, task_name, num_envs=1, *, isolate_shader_cache=False, record_video=False
     ):
-        root = Path(os.environ["ROBODOJO_ROOT"]).resolve()
+        root = _checkout_root()
         self.task_name = task_name
         self._valid_layouts = []
         self._next_candidate = 0
@@ -264,7 +316,7 @@ class RoboDojoWorld:
         os.environ.setdefault("PXR_WORK_THREAD_LIMIT", "8")
         sys.dont_write_bytecode = True
         sys.path[:0] = [str(root), str(root / "XPolicyLab")]
-        with ExitStack() as resources, ExitStack() as cache:
+        with ExitStack() as resources, ExitStack() as cache, _curobo_preflight():
             cache_root = None
             if isolate_shader_cache:
                 from chamber.engines.isaacsim.kit import worker_shader_cache
@@ -276,6 +328,7 @@ class RoboDojoWorld:
                     )
                 )
             self.app = _app(cache_root)
+
             # Kit may call os._exit(0) inside close(skip_cleanup=True). Unwind
             # env and cache first, and flush any active traceback to stderr
             # before immediate_exit hides startup failures.

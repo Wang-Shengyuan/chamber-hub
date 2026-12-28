@@ -248,6 +248,69 @@ def test_robotwin_single_arm_empty_plan_uses_native_hold(tmp_path, moving):
     assert empty["status"] == "Success"
 
 
+@pytest.mark.parametrize("failed_arm", ["left", "right"])
+def test_robotwin_toppra_failure_holds_only_failed_arm(tmp_path, failed_arm):
+    w = instance("robotwin", "RoboTwinWorld")
+    w.root, w.scene_plan, w._state = tmp_path, {"source": "raw"}, dual_state
+    motion = {"status": "Success", "position": np.ones((3, 6))}
+    calls = []
+
+    def plan(side, pose):
+        np.testing.assert_allclose(pose, GOAL["position"] + GOAL["quaternion"])
+        calls.append(side)
+        if side == failed_arm:
+            raise RuntimeError("Fail to parameterize path")
+        return motion
+
+    robot = NS(
+        left_plan_path=lambda pose: plan("left", pose),
+        right_plan_path=lambda pose: plan("right", pose),
+    )
+    original = vars(robot).copy()
+
+    def take_action(row, action_type):
+        assert action_type == "ee"
+        w.env.take_action_cnt += 1
+        left = robot.left_plan_path(row[:7])
+        right = robot.right_plan_path(pose=row[8:15])
+        held, moving = (left, right) if failed_arm == "left" else (right, left)
+        assert held == {"status": "Fail"} and moving is motion
+        np.testing.assert_allclose(row[[7, 15]], [0.25, 0.75])
+
+    w.env = NS(
+        robot=robot,
+        take_action=take_action,
+        check_success=lambda: False,
+        take_action_cnt=8,
+        step_lim=100,
+    )
+    (transition,) = execute(w, "move_eef", DUAL)
+    assert transition[1:4] == (0.0, False, False)
+    assert calls == ["left", "right"] and w.env.take_action_cnt == 9
+    assert vars(robot) == original
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("unrelated"),
+        RuntimeError("Fail to parameterize path: CUDA error"),
+        ValueError("Fail to parameterize path"),
+    ],
+)
+def test_robotwin_ee_guard_propagates_other_planner_errors(error):
+    guard = module("robotwin")["_ee_plan_guard"]
+
+    def plan():
+        raise error
+
+    robot = NS(left_plan_path=plan, right_plan_path=plan)
+    with pytest.raises(type(error)) as exc, guard(NS(robot=robot)):
+        robot.right_plan_path()
+    assert exc.value is error
+    assert robot.left_plan_path is robot.right_plan_path is plan
+
+
 def test_robotwin_ee_guard_restores_planners_on_unrelated_error(tmp_path):
     w = instance("robotwin", "RoboTwinWorld")
     w.root, w._state = tmp_path, dual_state

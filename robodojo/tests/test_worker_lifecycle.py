@@ -7,6 +7,7 @@ import runpy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,7 +24,10 @@ def runtime(tmp_path, monkeypatch):
     shader = seed / "test-key" / "cache" / "shader"
     shader.parent.mkdir(parents=True)
     shader.write_bytes(b"compiled")
+    (tmp_path / "env_cfg").mkdir()
+    (tmp_path / "env_cfg/arx_x5.yml").touch()
     monkeypatch.setenv("ROBODOJO_ROOT", str(tmp_path))
+    monkeypatch.delenv("ROBODOJO_EXTS", raising=False)
     monkeypatch.setenv("CHAMBER_WORKER_SCRATCH", str(scratch))
     monkeypatch.setenv("ROBODOJO_SHADER_SEED", str(seed))
     monkeypatch.setenv("ROBODOJO_SHADER_KEY", "test-key")
@@ -57,6 +61,7 @@ def runtime(tmp_path, monkeypatch):
         )
 
     for name, stub in {
+        "curobo": SimpleNamespace(),
         "env.camera_manager.capture.render_sync": SimpleNamespace(
             zero_delay_kit_args=lambda: ""
         ),
@@ -66,6 +71,102 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setitem(factory.__globals__, "_environment", environment)
     monkeypatch.setitem(factory.__globals__, "_cache_reward_reads", lambda env: None)
     return state
+
+
+@pytest.mark.parametrize(
+    "root", [None, "", "  ", "absent", "env_cfg/arx_x5.yml", "worker"]
+)
+def test_invalid_checkout_fails_before_kit(runtime, monkeypatch, tmp_path, root):
+    if root is None:
+        monkeypatch.delenv("ROBODOJO_ROOT")
+    else:
+        monkeypatch.setenv("ROBODOJO_ROOT", root)
+    with pytest.raises(RuntimeError, match="ROBODOJO_ROOT") as exc:
+        runtime.factory("demo", isolate_shader_cache=True)
+    assert "env_cfg/arx_x5.yml" in str(exc.value)
+    assert Path.cwd() == tmp_path and not hasattr(runtime, "flags")
+    assert not list((tmp_path / "worker").iterdir())
+
+
+def test_curobo_version_preflight_precedes_kit(runtime, monkeypatch, tmp_path):
+    monkeypatch.delitem(sys.modules, "curobo")
+    message = "setuptools-scm was unable to detect version for /src/curobo."
+    (tmp_path / "curobo.py").write_text(f"raise LookupError({message!r})")
+    with pytest.raises(
+        RuntimeError, match="SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO"
+    ) as exc:
+        runtime.factory("demo", isolate_shader_cache=True)
+    assert isinstance(exc.value.__cause__, LookupError)
+    assert str(exc.value.__cause__) == message
+    assert not hasattr(runtime, "flags")
+    assert not list((tmp_path / "worker").iterdir())
+
+
+def test_late_curobo_version_error_reaches_worker_stderr(runtime, monkeypatch, capsys):
+    # Simulate a package that is not discoverable until Kit adds its paths.
+    monkeypatch.delitem(sys.modules, "curobo")
+    monkeypatch.setattr(
+        runtime.factory.__globals__["importlib"].util, "find_spec", lambda name: None
+    )
+    error = LookupError("setuptools-scm was unable to detect version for /src/cuRobo.")
+    monkeypatch.setitem(
+        runtime.factory.__globals__, "_environment", Mock(side_effect=error)
+    )
+    with pytest.raises(RuntimeError, match="cuRobo") as exc:
+        runtime.factory("demo", isolate_shader_cache=True)
+    assert exc.value.__cause__ is error
+    assert "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO" in capsys.readouterr().err
+    assert runtime.events == [("app", False)]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModuleNotFoundError("No module named 'omni.kit.usd'"),
+        RuntimeError("Could not resolve isaacsim.asset.importer.urdf-2.4.31"),
+    ],
+)
+def test_kit_extension_diagnostic_preserves_cause(runtime, monkeypatch, error):
+    monkeypatch.setattr(
+        sys.modules["isaaclab.app"], "AppLauncher", Mock(side_effect=error)
+    )
+    argv = sys.argv
+    with pytest.raises(RuntimeError, match="ROBODOJO_EXTS") as exc:
+        runtime.factory("demo", isolate_shader_cache=True)
+    assert exc.value.__cause__ is error
+    assert "Isaac Lab" in str(exc.value)
+    assert "isaacsim.asset.importer.urdf" in str(exc.value)
+    assert sys.argv is argv and os.environ["CUDA_CACHE_PATH"] == "previous"
+    assert not list(Path(os.environ["CHAMBER_WORKER_SCRATCH"]).iterdir())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("CUDA setup failed"),
+        ModuleNotFoundError("No module named 'isaaclab'"),
+        LookupError("cuRobo planner not found"),
+        LookupError("setuptools-scm was unable to detect version for /src/other."),
+    ],
+)
+def test_unrelated_startup_errors_propagate(runtime, monkeypatch, error):
+    monkeypatch.setattr(
+        sys.modules["isaaclab.app"], "AppLauncher", Mock(side_effect=error)
+    )
+    with pytest.raises(type(error)) as exc:
+        runtime.factory("demo")
+    assert exc.value is error
+
+
+def test_local_extension_folder_reaches_kit(runtime, monkeypatch, tmp_path):
+    extensions = tmp_path / "extensions"
+    extensions.mkdir()
+    monkeypatch.setenv("ROBODOJO_EXTS", str(extensions))
+    world = runtime.factory("demo")
+    try:
+        assert runtime.flags[runtime.flags.index("--ext-folder") + 1] == str(extensions)
+    finally:
+        world.close()
 
 
 def test_isolation_and_teardown_order(runtime):
@@ -226,7 +327,9 @@ def test_failed_start_cleanup_and_original_defaults(runtime, capsys):
     world.close()
 
 
-def test_failed_start_flushes_traceback_before_immediate_exit(runtime, monkeypatch, capsys):
+def test_failed_start_flushes_traceback_before_immediate_exit(
+    runtime, monkeypatch, capsys
+):
     def immediate_exit(self, skip_cleanup):
         assert skip_cleanup
         raise SystemExit(0)
