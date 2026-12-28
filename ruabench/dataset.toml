@@ -10,6 +10,7 @@ tasks = ["tasks/*"]
 graphics = "kit"
 startup_timeout_s = 600
 reset_timeout_s = 900
+episode_timeout_s = 1800
 verify_timeout_s = 900
 required_env = ["RUABENCH_ROOT", "RUABENCH_USD_ASSETS"]
 

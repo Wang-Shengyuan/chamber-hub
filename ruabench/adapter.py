@@ -558,6 +558,10 @@ class RUABenchWorld:
         remaining = min(limit, args.get("steps", 1))
         while remaining > 0:
             result = self._send(dict(payload, _chamber_tool=True), False)
+            if result[-1].get("ik_rejected"):
+                # Physics may have moved, but the requested grip was not accepted.
+                yield result
+                return
             applied = result[-1]["applied_steps"]
             if applied and not hands:
                 self.tool_grips.update(grips)
@@ -571,7 +575,7 @@ class RUABenchWorld:
                 {"arms": hands} if len(self.arms) > 1 else next(iter(hands.values()))
             )
             result = self._send(dict(payload, _chamber_tool=True), False)
-            if result[-1]["applied_steps"]:
+            if result[-1]["applied_steps"] and not result[-1].get("ik_rejected"):
                 self.tool_grips.update(grips)
             yield result
 
@@ -591,22 +595,27 @@ class RUABenchWorld:
         if done[0] or timeout[0]:
             self._finish()
             return self._terminal_step(applied, float(reward[0]))
+        rejection = {}
         if obs.get("ik_rejected"):
             elapsed = chunk.get("elapsed_sim_time_s")
             if not applied and elapsed is not None and elapsed[0] == 0:
                 raise InvalidActionError("EEF target has no accepted IK solution")
-            self._observe(obs)
             if elapsed is None or not np.isfinite(elapsed[0]) or elapsed[0] < 0:
+                self._observe(obs)
                 raise RuntimeError("IK rejection with unknown physics advancement")
-            raise RuntimeError("IK rejection after physics or action advancement")
-        if not applied:
+            rejection = {"ik_rejected": True, "elapsed_sim_time_s": float(elapsed[0])}
+        elif not applied:
             raise RuntimeError("RUABench returned no executed action or rejection")
         return (
             self._observe(obs),
             float(reward[0]),
             bool(done[0]),
             bool(timeout[0]),
-            {"success": bool(info["success"][0]), "applied_steps": applied},
+            {
+                "success": bool(info["success"][0]),
+                "applied_steps": applied,
+                **rejection,
+            },
         )
 
     def _finish(self):

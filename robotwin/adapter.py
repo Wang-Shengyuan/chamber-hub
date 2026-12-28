@@ -138,6 +138,29 @@ def _lazy_robot(robot):
 
 
 @contextmanager
+def _ee_plan_guard(env):
+    """Route empty EE paths through RoboTwin's native joint-hold fallback."""
+
+    def plan_or_hold(plan, *args, **kwargs):
+        result = plan(*args, **kwargs)
+        # Unlike qpos, EE interpolation divides by both successful path lengths
+        # even when one arm is already at its target.
+        if result["status"] == "Success" and result["position"].shape[0] == 0:
+            return dict(result, status="Fail")
+        return result
+
+    robot = getattr(env, "robot", None)
+    with ExitStack() as scope:
+        for name in ("left_plan_path", "right_plan_path"):
+            plan = getattr(robot, name, None)
+            if plan is not None:
+                scope.enter_context(
+                    patch.object(robot, name, partial(plan_or_hold, plan))
+                )
+        yield
+
+
+@contextmanager
 def _selected_rig(rig, names):
     """Legacy get_obs reads the rig lists directly. Restore them even on failure."""
     with ExitStack() as scope:
@@ -541,7 +564,8 @@ class RoboTwinWorld:
         with _assets(self.root):
             # Native interpolation latches eval_success. The harness controls
             # which parts of the transition are visible to a blind policy.
-            self.env.take_action(qpos, action_type=action_type)
+            with _ee_plan_guard(self.env) if action_type == "ee" else nullcontext():
+                self.env.take_action(qpos, action_type=action_type)
             self.images = None
             obs = self._observe() if render else self._state()
             result = self.grade()

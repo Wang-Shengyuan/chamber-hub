@@ -108,3 +108,9 @@ def test_ruabench_declares_verify_timeout_for_dynamic_finish():
         ROOT / "ruabench/tasks/ruabench-pick-parcel-single", sandbox="local"
     )
     assert spec.verify_timeout_s == 900
+
+
+def test_ruabench_declares_episode_timeout_for_long_rollouts():
+    task = resolve_task(ROOT / "ruabench/tasks/ruabench-pick-parcel-single")
+    assert task.runtime["episode_timeout_s"] == 1800
+    assert WorkerSpec.from_task(task, sandbox="local").episode_timeout_s == 1800

@@ -202,6 +202,72 @@ def test_robotwin_planner_and_raw_hold(tmp_path):
     assert calls[1][1].shape == (14,)
 
 
+@pytest.mark.parametrize("moving", ["left", "right"])
+def test_robotwin_single_arm_empty_plan_uses_native_hold(tmp_path, moving):
+    w = instance("robotwin", "RoboTwinWorld")
+    w.root, w.scene_plan, w._state = tmp_path, {"source": "raw"}, dual_state
+    motion = {"status": "Success", "position": np.ones((3, 6))}
+    empty = {"status": "Success", "position": np.empty((0, 6))}
+    calls = []
+
+    def plan(side, pose):
+        calls.append((side, pose.tolist()))
+        return motion if side == moving else empty
+
+    robot = NS(
+        left_plan_path=lambda pose: plan("left", pose),
+        right_plan_path=lambda pose: plan("right", pose),
+    )
+    original = vars(robot).copy()
+
+    def take_action(row, action_type):
+        assert action_type == "ee"
+        left = robot.left_plan_path(row[:7])
+        right = robot.right_plan_path(row[8:15])
+        active, idle = (left, right) if moving == "left" else (right, left)
+        assert active is motion
+        # Native interpolation holds the joints for a non-successful plan.
+        assert idle["status"] != "Success"
+        w.env.take_action_cnt += 1
+
+    w.env = NS(
+        robot=robot,
+        take_action=take_action,
+        check_success=lambda: False,
+        take_action_cnt=0,
+        step_lim=100,
+    )
+    (transition,) = execute(w, "move_eef", {"arms": {moving: GOAL}})
+    goal = GOAL["position"] + GOAL["quaternion"]
+    assert calls == [
+        ("left", goal if moving == "left" else POSE),
+        ("right", goal if moving == "right" else POSE),
+    ]
+    assert transition[1:4] == (0.0, False, False) and w.env.take_action_cnt == 1
+    assert vars(robot) == original
+    assert empty["status"] == "Success"
+
+
+def test_robotwin_ee_guard_restores_planners_on_unrelated_error(tmp_path):
+    w = instance("robotwin", "RoboTwinWorld")
+    w.root, w._state = tmp_path, dual_state
+    failed = {"status": "Fail"}
+
+    def plan(pose):
+        return failed
+
+    robot = NS(left_plan_path=plan, right_plan_path=plan)
+
+    def take_action(row, action_type):
+        assert robot.left_plan_path(row[:7]) is failed
+        raise ZeroDivisionError("unrelated")
+
+    w.env = NS(robot=robot, take_action=take_action)
+    with pytest.raises(ZeroDivisionError, match="unrelated"):
+        execute(w, "move_eef", {"arms": {"left": GOAL}})
+    assert robot.left_plan_path is robot.right_plan_path is plan
+
+
 def test_robotwin_move_eef_preserves_native_success_latch(tmp_path):
     w = instance("robotwin", "RoboTwinWorld")
     w.scene_plan = {"source": "raw"}
@@ -477,8 +543,9 @@ def test_rua_zero_action_terminal_is_frozen_until_reset(terminal, monkeypatch):
     assert calls == ["step", "finish"] * 3
 
 
-@pytest.mark.parametrize("elapsed,applied", [(0.05, 0), (0, 1), (None, 0), (np.nan, 0)])
-def test_rua_ik_must_prove_physics_stayed_still(elapsed, applied):
+@pytest.mark.parametrize("elapsed", [None, np.nan, np.inf, -0.1])
+@pytest.mark.parametrize("applied", [0, 1])
+def test_rua_ik_rejection_with_unknown_advancement_is_fatal(elapsed, applied):
     w = instance("ruabench", "RUABenchWorld")
     w.capture, w.final_info, w.steps = NS(value=True), None, 0
     chunk = {"executed_actions": [applied]}
@@ -488,7 +555,9 @@ def test_rua_ik_must_prove_physics_stayed_still(elapsed, applied):
     w.env = NS(step=lambda payload: (obs, [0], [False], [False], {"chunk": chunk}))
     reads = []
     w._observe = reads.append
-    with pytest.raises(RuntimeError, match="IK rejection") as error:
+    with pytest.raises(
+        RuntimeError, match="IK rejection with unknown physics advancement"
+    ) as error:
         w._send({}, False)
     assert not isinstance(error.value, InvalidActionError)
     assert reads == [obs] and w.steps == applied and w.capture.value
@@ -532,21 +601,36 @@ def test_rua_worker_injects_isolated_manual_environment(monkeypatch):
     assert env.ik_rejected and actions.error is actions.error_code is None
 
 
-def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
+def rua_single_arm(monkeypatch, *, dex=False):
     w = instance("ruabench", "RUABenchWorld")
     w.planner_python, w.final_info, w.steps = sys.executable, None, 0
     monkeypatch.setitem(
         w.execute_command.__globals__, "_require_planner", lambda _: None
     )
     w.capture = NS(value=True)
-    w._observe = lambda obs: obs
     w.tool_grips = {}
     w.arms = {
-        "panda": NS(name="panda", arm_joint_names=range(7), gripper_max_width_m=0.08)
+        "panda": NS(
+            name="panda",
+            arm_joint_names=range(7),
+            gripper_max_width_m=None if dex else 0.08,
+            hand_joint_names=range(22) if dex else [],
+        )
     }
-    w.dim = 8
+    w.dim = 29 if dex else 8
     w._limits()
-    w.measured = {"arm": {"joint_positions": [0] * 7, "gripper_position": [0.08]}}
+    w.measured = {
+        "arm": {
+            "joint_positions": [0] * 7,
+            "gripper_position": [0] * 22 if dex else [0.08],
+        }
+    }
+    return w
+
+
+def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
+    w = rua_single_arm(monkeypatch)
+    w._observe = lambda obs: obs
     attempts = iter([0, 1])
 
     def step(payload):
@@ -569,6 +653,64 @@ def test_rua_pre_motion_ik_rejection_is_recoverable(monkeypatch):
     assert w.capture.value and not w.tool_grips
     execute(w, "wait_steps", {"steps": 1})
     assert w.steps == 1
+
+
+@pytest.mark.parametrize("elapsed,applied", [(0.05, 0), (0, 1), (0.05, 1)])
+@pytest.mark.parametrize(
+    "dex,rejected_kind", [(False, "ee_abs"), (True, "ee_abs"), (True, "hand_abs")]
+)
+def test_rua_advanced_ik_rejection_returns_fresh_step(
+    monkeypatch, elapsed, applied, dex, rejected_kind
+):
+    w = rua_single_arm(monkeypatch, dex=dex)
+    previous = np.asarray(w.measured["arm"]["gripper_position"])
+    w.tool_grips["arm"] = previous
+    calls = []
+
+    def step(payload):
+        calls.append(payload["kind"])
+        rejected = calls[-1] == rejected_kind
+        obs = {
+            "ik_rejected": rejected,
+            "images": {
+                "head": {
+                    "rgb": np.full((1, 2, 2, 3), len(calls), np.uint8),
+                    "depth": np.ones((1, 2, 2)),
+                }
+            },
+            "calibration": {"head": (POSE, 90)},
+            "proprio": {
+                "joint_position": np.full((1, 7), len(calls)),
+                "hand_joint_position" if dex else "gripper_width": previous[None],
+                "ee_world": POSE,
+            },
+            "instruction": ["move"],
+        }
+        info = {
+            "success": [False],
+            "chunk": {
+                "executed_actions": [applied if rejected else 1],
+                "elapsed_sim_time_s": [elapsed],
+            },
+        }
+        return obs, [0.25], [False], [False], info
+
+    w.env = NS(step=step)
+    results = execute(w, "move_eef", {"arms": {"arm": GOAL}})
+    assert calls == (
+        ["ee_abs", "hand_abs"] if rejected_kind == "hand_abs" else ["ee_abs"]
+    )
+    assert len(results) == len(calls)
+    obs, reward, done, timeout, info = results[-1]
+    assert (reward, done, timeout) == (0.25, False, False)
+    assert info["ik_rejected"] is True and info["success"] is False
+    assert info["applied_steps"] == applied
+    assert info["elapsed_sim_time_s"] == float(elapsed)
+    assert w.steps == len(calls) - 1 + applied and w.capture.value
+    assert w.tool_grips["arm"] is previous
+    assert w.measured["arm"]["joint_positions"] == [len(calls)] * 7
+    assert np.all(obs["images"]["head"] == len(calls))
+    np.testing.assert_array_equal(w.render()["head"], obs["images"]["head"])
 
 
 def test_rua_sdk_base_conversion_and_mode_restore(monkeypatch):

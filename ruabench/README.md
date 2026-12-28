@@ -9,9 +9,12 @@ The default image installs the pinned SDK's cuRobo planner for `-a vlm-tools`.
 Use `--build-arg WITH_PLANNER=0` only for joint control. The adapter detects
 `$RUABENCH_ROOT/.venv-planner/bin/python`. Set `RUABENCH_PLANNER_PYTHON` for a
 different planner interpreter. Tool discovery verifies the cuRobo import before
-the first model turn. An IK rejection can be retried only when the SDK reports
-both zero executed actions and zero elapsed simulation time. Terminal observations
-and scores stay fixed until reset, including when online physics finished during inference.
+the first model turn. An IK rejection with zero executed actions and zero elapsed
+simulation time raises an invalid-action error. If simulation time or the action
+count advanced, the adapter returns a fresh observation with `ik_rejected = true`
+and skips any queued hand command. Missing, nonfinite or negative elapsed time
+on rejection remains fatal. Terminal observations and scores stay fixed until
+reset, including when online physics finished during inference.
 
 ## Setup
 
@@ -47,8 +50,10 @@ chamber run -p tasks/ruabench-pick-parcel-single --mode eval --env local \
 The five-turn limit is for smoke testing. The first reset starts both Kit
 processes and may compile shaders for several minutes. A cold start of task
 46 exceeded 360 seconds on an RTX 5090. The two timeout settings cover the
-whole reset and the first camera frame, respectively. Local workers isolate Kit, compiler, texture and buffer files
-under `CHAMBER_WORKER_SCRATCH`. Set `RUABENCH_SEED_CACHE_ROOT` to a directory
+whole reset and the first camera frame, respectively. The dataset sets
+`episode_timeout_s = 1800` for slow scenes and multi-turn rollouts.
+Local workers isolate Kit, compiler, texture and buffer files under
+`CHAMBER_WORKER_SCRATCH`. Set `RUABENCH_SEED_CACHE_ROOT` to a directory
 containing `physics/` and `renderer/`, or their per-scene `kit-<scene>/` parent.
 An optional `RUABENCH_OVERLAY` defaults to the checkout's sibling `overlay/`.
 The 16 GiB request is a scheduling estimate. For a container build, use
