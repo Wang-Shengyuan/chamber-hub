@@ -1,6 +1,7 @@
 """CPU-only contract tests using LIBERO's four-value step interface."""
 
 import importlib.util
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -252,3 +253,23 @@ def test_reset_clears_accumulated_object_property_initializers(make):
     world.reset(0)
     world.reset(1)
     assert lengths == [1, 1]
+
+
+def _simulator_pins(recipe):
+    text = (Path(__file__).parents[1] / recipe).read_text().replace("\\\n", " ")
+    for line in text.replace("&&", "\n").splitlines():
+        if "pip install " not in line:
+            continue
+        args = shlex.split(line, comments=True)
+        if any(arg.startswith("robosuite==") for arg in args):
+            return dict(arg.split("==", 1) for arg in args if "==" in arg)
+    pytest.fail(f"No robosuite install command in {recipe}")
+
+
+@pytest.mark.parametrize("package", ["termcolor", "future"])
+def test_libero_runtime_pins_match(package):
+    # robosuite 1.4 imports termcolor and bddl 1.0.1 imports future.utils.
+    # Neither declares the dependency in its package metadata.
+    local = _simulator_pins("README.md")
+    image = _simulator_pins("Dockerfile")
+    assert local.get(package) and local[package] == image.get(package)

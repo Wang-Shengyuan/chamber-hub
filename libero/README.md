@@ -18,11 +18,12 @@ python3.12 -m venv libero-env
 export WORLD_PYTHON="$PWD/libero-env/bin/python"
 "$WORLD_PYTHON" -m pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
 "$WORLD_PYTHON" -m pip install numpy==1.26.4 mujoco==3.2.6 robosuite==1.4.0 \
-  gym==0.25.2 bddl==1.0.1 easydict==1.15 matplotlib==3.10.3 \
+  gym==0.25.2 bddl==1.0.1 termcolor==3.4.0 future==1.0.0 easydict==1.15 matplotlib==3.10.3 \
   opencv-python==4.11.0.86 cloudpickle==3.1.1 PyYAML==6.0.2
 site=$("$WORLD_PYTHON" -c 'import site; print(site.getsitepackages()[0])')
 printf '%s\n' "$PWD/LIBERO" > "$site/libero.pth"
 export MUJOCO_GL=egl
+"$WORLD_PYTHON" -c 'import robosuite, bddl.parsing'
 chamber run -d libero-spatial@1.0 -t libero-spatial-0 --mode eval --env local \
   --world-python "$WORLD_PYTHON" -a random -k 2
 ```
